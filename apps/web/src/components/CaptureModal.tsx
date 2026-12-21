@@ -36,6 +36,17 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
     }
   }, [open, initialUrlText]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  const [dragOver, setDragOver] = useState(false);
+
   if (!open) return null;
 
   const detectedUrl = extractUrlFromShareText(urlInput);
@@ -64,6 +75,8 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
         });
         setUrlInput('');
         setTagsInput('');
+        setCategory('');
+        setForceRefetch(false);
         onSubmitted(job.id);
         onClose();
       } else if (tab === 'text') {
@@ -77,6 +90,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
         setTextTitle('');
         setTextContent('');
         setTagsInput('');
+        setCategory('');
         onSubmitted(job.id);
         onClose();
       } else {
@@ -87,6 +101,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
         });
         setFile(null);
         setTagsInput('');
+        setCategory('');
         onSubmitted(job.id);
         onClose();
       }
@@ -98,7 +113,12 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl bg-[var(--kb-panel)] border border-[var(--kb-border)] shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--kb-border)]">
           <div>
@@ -210,12 +230,27 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
           {tab === 'file' && (
             <div className="space-y-2">
               <label className="block text-xs font-medium text-[var(--kb-muted)]">
-                支持 PDF / DOCX / Markdown / TXT / HTML
+                支持 PDF / DOCX / Markdown / TXT / HTML 及截图图片（PNG/JPG/WebP，单文件最大 50MB）
               </label>
-              <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--kb-border)] bg-[var(--kb-bg)] hover:border-blue-500/60 p-8 cursor-pointer transition">
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOver(false);
+                  const dropped = e.dataTransfer.files?.[0];
+                  if (dropped) setFile(dropped);
+                }}
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed bg-[var(--kb-bg)] p-8 cursor-pointer transition ${
+                  dragOver ? 'border-blue-500 bg-blue-500/5' : 'border-[var(--kb-border)] hover:border-blue-500/60'
+                }`}
+              >
                 <FileUp className="w-7 h-7 text-[var(--kb-muted)]" />
                 <span className="text-sm font-medium">
-                  {file ? file.name : '点击选择本地文件上传'}
+                  {file ? file.name : '点击或拖拽本地文件到此处上传'}
                 </span>
                 <span className="text-xs text-[var(--kb-muted)]">
                   {file
@@ -224,7 +259,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
                 </span>
                 <input
                   type="file"
-                  accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm,.csv,.json"
+                  accept=".pdf,.docx,.md,.markdown,.txt,.html,.htm,.csv,.json,.png,.jpg,.jpeg,.webp,.gif"
                   className="hidden"
                   onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                 />

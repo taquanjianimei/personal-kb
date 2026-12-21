@@ -10,18 +10,14 @@ import type {
   TagRecord,
 } from '@kb/shared';
 
-const TOKEN_KEY = 'personal_kb_api_token';
+const LEGACY_TOKEN_KEY = 'personal_kb_api_token';
 
-export function getSavedToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || '';
-}
-
-export function saveToken(token: string) {
-  if (token.trim()) {
-    localStorage.setItem(TOKEN_KEY, token.trim());
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
+export function consumeLegacyToken(): string {
+  const token = localStorage.getItem(LEGACY_TOKEN_KEY) || '';
+  if (token) {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
   }
+  return token;
 }
 
 export class ApiError extends Error {
@@ -33,13 +29,11 @@ export class ApiError extends Error {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getSavedToken();
   const headers = new Headers(init?.headers || {});
-  if (token) headers.set('Authorization', `Bearer ${token}`);
   if (!(init?.body instanceof FormData) && !headers.has('Content-Type') && init?.body) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(path, { credentials: 'same-origin', ...init, headers });
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`;
     try {
@@ -85,6 +79,7 @@ export const api = {
     platform?: string;
     tag?: string;
     limit?: number;
+    offset?: number;
   }) => {
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);
@@ -93,6 +88,7 @@ export const api = {
     if (params.platform && params.platform !== 'all') sp.set('platform', params.platform);
     if (params.tag) sp.set('tag', params.tag);
     if (params.limit) sp.set('limit', String(params.limit));
+    if (params.offset) sp.set('offset', String(params.offset));
     const qs = sp.toString();
     return req<{ items: DocumentRecord[]; total: number }>(`/api/documents${qs ? `?${qs}` : ''}`);
   },
@@ -107,6 +103,8 @@ export const api = {
       category: string;
       tags: string[];
       summary: string;
+      key_points: string[];
+      body_markdown: string;
     }>
   ) =>
     req<DocumentRecord>(`/api/documents/${encodeURIComponent(id)}`, {
@@ -183,6 +181,12 @@ export const api = {
       { method: 'POST' }
     ),
 
+  testProvider: (id: string, model?: string) =>
+    req<{ ok: boolean; model: string; reply: string; latencyMs: number }>(
+      `/api/providers/${encodeURIComponent(id)}/test`,
+      { method: 'POST', body: JSON.stringify(model ? { model } : {}) }
+    ),
+
   saveRoutes: (routes: ModelRouteBinding[]) =>
     req<{ routes: ModelRouteBinding[] }>('/api/routes', {
       method: 'PUT',
@@ -190,7 +194,10 @@ export const api = {
     }),
 
   reindexVault: () =>
-    req<{ ok: boolean; indexed: number; skipped: number }>('/api/vault/reindex', { method: 'POST' }),
+    req<{ ok: boolean; indexed: number; skipped: number; removed?: number; errors?: string[] }>(
+      '/api/vault/reindex',
+      { method: 'POST' }
+    ),
 };
 
 export function createEventStream(): EventSource {

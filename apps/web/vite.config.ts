@@ -11,11 +11,11 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: backendOrigin,
-        changeOrigin: true,
+        changeOrigin: false,
       },
       '/mcp': {
         target: backendOrigin,
-        changeOrigin: true,
+        changeOrigin: false,
       },
     },
   },

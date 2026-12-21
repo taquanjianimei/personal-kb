@@ -14,14 +14,17 @@ import {
   GitMerge,
   KeyRound,
   Loader2,
+  Pencil,
   Plus,
+  Power,
   RefreshCw,
   Smartphone,
   Tags,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
-import { api, getSavedToken, saveToken } from '../api';
+import { api } from '../api';
 
 interface SettingsModalProps {
   open: boolean;
@@ -72,10 +75,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const [tags, setTags] = useState<TagRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Provider form
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [pName, setPName] = useState('');
   const [pType, setPType] = useState<ProviderType>('openai-compatible');
   const [pBaseUrl, setPBaseUrl] = useState(defaultBaseUrl('openai-compatible'));
@@ -88,8 +93,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const [aliasInput, setAliasInput] = useState('');
   const [aliasTarget, setAliasTarget] = useState('');
 
-  // Client token
-  const [apiToken, setApiToken] = useState(getSavedToken());
+  // Session token input (never persisted in localStorage)
+  const [apiToken, setApiToken] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadAll = async () => {
@@ -112,8 +117,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
       void loadAll();
       setNotice(null);
       setError(null);
+      setEditingProviderId(null);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -122,26 +137,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     setTimeout(() => setNotice(null), 2600);
   };
 
+  const resetProviderForm = () => {
+    setEditingProviderId(null);
+    setPName('');
+    setPType('openai-compatible');
+    setPBaseUrl(defaultBaseUrl('openai-compatible'));
+    setPApiKey('');
+    setPDefaultModel('');
+  };
+
+  const handleStartEditProvider = (p: ProviderPublicConfig) => {
+    setEditingProviderId(p.id);
+    setPName(p.name);
+    setPType(p.type);
+    setPBaseUrl(p.base_url);
+    setPApiKey('');
+    setPDefaultModel(p.default_model || '');
+    setError(null);
+  };
+
   const handleAddProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     try {
       await api.saveProvider({
+        id: editingProviderId ?? undefined,
         name: pName.trim() || pType,
         type: pType,
         base_url: pBaseUrl.trim() || defaultBaseUrl(pType),
-        api_key: pApiKey.trim(),
+        api_key: pApiKey.trim() || undefined,
         default_model: pDefaultModel.trim() || null,
-        enabled: true,
+        enabled: editingProviderId
+          ? (providers.find((x) => x.id === editingProviderId)?.enabled ?? true)
+          : true,
       });
-      setPName('');
-      setPApiKey('');
-      setPDefaultModel('');
+      const wasEdit = Boolean(editingProviderId);
+      resetProviderForm();
       await loadAll();
       onUpdated();
-      flash('模型 Provider 已保存');
+      flash(wasEdit ? '模型 Provider 已更新' : '模型 Provider 已保存');
     } catch (err: any) {
       setError(err?.message || '保存 Provider 失败');
+    }
+  };
+
+  const handleToggleProvider = async (p: ProviderPublicConfig) => {
+    setError(null);
+    try {
+      await api.saveProvider({
+        id: p.id,
+        name: p.name,
+        type: p.type,
+        base_url: p.base_url,
+        default_model: p.default_model,
+        enabled: !p.enabled,
+      });
+      await loadAll();
+      onUpdated();
+      flash(`${p.name} 已${p.enabled ? '禁用' : '启用'}`);
+    } catch (err: any) {
+      setError(err?.message || '切换 Provider 状态失败');
+    }
+  };
+
+  const handleTestProvider = async (p: ProviderPublicConfig) => {
+    setTestingId(p.id);
+    setError(null);
+    try {
+      const res = await api.testProvider(p.id);
+      flash(`${p.name} (${res.model}) 连通成功，耗时 ${res.latencyMs}ms`);
+    } catch (err: any) {
+      setError(err?.message || '连通性测试失败');
+    } finally {
+      setTestingId(null);
     }
   };
 
@@ -159,11 +227,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     }
   };
 
-  const handleDeleteProvider = async (id: string) => {
-    await api.deleteProvider(id);
-    await loadAll();
-    onUpdated();
-    flash('Provider 已删除');
+  const handleDeleteProvider = async (p: ProviderPublicConfig) => {
+    if (!window.confirm(`确认删除 Provider「${p.name}」？关联的任务路由将自动置空。`)) return;
+    setError(null);
+    try {
+      await api.deleteProvider(p.id);
+      if (editingProviderId === p.id) resetProviderForm();
+      await loadAll();
+      onUpdated();
+      flash('Provider 已删除');
+    } catch (err: any) {
+      setError(err?.message || '删除 Provider 失败');
+    }
   };
 
   const handleSaveRoutes = async () => {
@@ -211,7 +286,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     try {
       const res = await api.reindexVault();
       onUpdated();
-      flash(`Vault 索引重建完成：已索引 ${res.indexed} 篇，跳过 ${res.skipped} 篇`);
+      const removedPart = res.removed ? `，清理已删 ${res.removed} 篇` : '';
+      flash(`Vault 索引重建完成：已索引 ${res.indexed} 篇${removedPart}，跳过 ${res.skipped} 篇`);
     } catch (err: any) {
       setError(err?.message || '重建索引失败');
     }
@@ -226,7 +302,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const origin = window.location.origin;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full sm:max-w-3xl max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[var(--kb-panel)] border border-[var(--kb-border)] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-[var(--kb-border)]">
@@ -307,14 +388,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         {providers.map((p) => (
                           <div
                             key={p.id}
-                            className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            className={`rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              p.enabled ? '' : 'opacity-60'
+                            }`}
                           >
                             <div className="space-y-1 min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-medium text-sm">{p.name}</span>
                                 <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)]">
                                   {p.type}
                                 </span>
+                                {!p.enabled && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                                    已禁用
+                                  </span>
+                                )}
                                 {p.default_model && (
                                   <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400">
                                     默认: {p.default_model}
@@ -326,7 +414,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                                 {p.models_cache.length} 个
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                onClick={() => void handleTestProvider(p)}
+                                disabled={testingId === p.id}
+                                className="flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] hover:border-emerald-500/50 transition"
+                                title="发送轻量 ping 测试真实推理连通性"
+                              >
+                                <Zap
+                                  className={`w-3.5 h-3.5 ${testingId === p.id ? 'animate-pulse text-amber-500' : ''}`}
+                                />
+                                测试
+                              </button>
                               <button
                                 onClick={() => void handleFetchModels(p.id)}
                                 disabled={fetchingId === p.id}
@@ -338,7 +437,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                                 拉取模型
                               </button>
                               <button
-                                onClick={() => void handleDeleteProvider(p.id)}
+                                onClick={() => handleStartEditProvider(p)}
+                                className="p-1.5 rounded-lg border border-[var(--kb-border)] text-[var(--kb-muted)] hover:text-blue-500"
+                                title="编辑 Provider"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => void handleToggleProvider(p)}
+                                className={`p-1.5 rounded-lg border border-[var(--kb-border)] ${
+                                  p.enabled
+                                    ? 'text-emerald-600 dark:text-emerald-400 hover:text-amber-500'
+                                    : 'text-[var(--kb-muted)] hover:text-emerald-500'
+                                }`}
+                                title={p.enabled ? '禁用此 Provider' : '启用此 Provider'}
+                              >
+                                <Power className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => void handleDeleteProvider(p)}
                                 className="p-1.5 rounded-lg border border-[var(--kb-border)] text-[var(--kb-muted)] hover:text-red-500"
                                 title="删除"
                               >
@@ -351,15 +468,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                     )}
                   </div>
 
-                  {/* Add Provider Form */}
+                  {/* Add / Edit Provider Form */}
                   <form
                     onSubmit={handleAddProvider}
                     className="rounded-2xl border border-[var(--kb-border)] bg-[var(--kb-subtle)]/40 p-4 space-y-3"
                   >
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--kb-muted)] flex items-center gap-1.5">
-                      <Plus className="w-3.5 h-3.5" />
-                      新增大模型 Provider
-                    </h3>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--kb-muted)] flex items-center gap-1.5">
+                        {editingProviderId ? <Pencil className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                        {editingProviderId ? '编辑大模型 Provider' : '新增大模型 Provider'}
+                      </h3>
+                      {editingProviderId && (
+                        <button
+                          type="button"
+                          onClick={resetProviderForm}
+                          className="text-xs text-[var(--kb-muted)] hover:text-[var(--kb-text)]"
+                        >
+                          取消编辑
+                        </button>
+                      )}
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs text-[var(--kb-muted)] mb-1">渠道名称</label>
@@ -399,7 +527,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                       </div>
                       <div>
                         <label className="block text-xs text-[var(--kb-muted)] mb-1">
-                          API Key {pType === 'ollama' ? '（Ollama 可留空）' : ''}
+                          API Key{' '}
+                          {editingProviderId
+                            ? '（留空保持原有密钥不变）'
+                            : pType === 'ollama'
+                              ? '（Ollama 可留空）'
+                              : ''}
                         </label>
                         <input
                           type="password"
@@ -443,17 +576,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                       const meta = ROLE_LABELS[route.role];
                       const selectedProv = providers.find((p) => p.id === route.provider_id);
                       const modelOptions = selectedProv?.models_cache ?? [];
+                      const isReserved = route.role === 'embedding_model';
+                      const datalistId = `route-models-${route.role}`;
                       return (
                         <div
                           key={route.role}
-                          className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-2.5"
+                          className={`rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-2.5 ${
+                            isReserved ? 'opacity-65' : ''
+                          }`}
                         >
                           <div>
-                            <div className="text-sm font-medium">{meta.title}</div>
+                            <div className="text-sm font-medium flex items-center gap-2">
+                              <span>{meta.title}</span>
+                              {isReserved && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-muted)]">
+                                  暂未生效
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs text-[var(--kb-muted)]">{meta.desc}</div>
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <select
+                              disabled={isReserved}
                               value={route.provider_id || ''}
                               onChange={(e) => {
                                 const pid = e.target.value || null;
@@ -464,43 +609,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                                       ? {
                                           ...r,
                                           provider_id: pid,
-                                          model: p?.default_model || p?.models_cache[0] || '',
+                                          model: pid ? p?.default_model || p?.models_cache[0] || '' : null,
                                         }
                                       : r
                                   )
                                 );
                               }}
-                              className="rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs"
+                              className="rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs disabled:cursor-not-allowed"
                             >
-                              <option value="">自动回退 / 未单独指定</option>
-                              {providers.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name} ({p.type})
-                                </option>
-                              ))}
-                            </select>
-
-                            {modelOptions.length > 0 ? (
-                              <select
-                                value={route.model || ''}
-                                onChange={(e) =>
-                                  setRoutes((prev) =>
-                                    prev.map((r) =>
-                                      r.role === route.role ? { ...r, model: e.target.value || null } : r
-                                    )
-                                  )
-                                }
-                                className="rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs font-mono"
-                              >
-                                <option value="">选择模型</option>
-                                {modelOptions.map((m) => (
-                                  <option key={m} value={m}>
-                                    {m}
+                              <option value="">
+                                {route.role === 'vision_model' ? '不启用（仅显式绑定时识图）' : '自动回退 / 未单独指定'}
+                              </option>
+                              {providers
+                                .filter((p) => p.enabled || p.id === route.provider_id)
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} ({p.type}){p.enabled ? '' : ' [已禁用]'}
                                   </option>
                                 ))}
-                              </select>
-                            ) : (
+                            </select>
+
+                            <div>
                               <input
+                                disabled={isReserved || !route.provider_id}
+                                list={modelOptions.length > 0 ? datalistId : undefined}
                                 value={route.model || ''}
                                 onChange={(e) =>
                                   setRoutes((prev) =>
@@ -509,10 +641,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                                     )
                                   )
                                 }
-                                placeholder="手动输入模型 ID"
-                                className="rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs font-mono"
+                                placeholder={
+                                  modelOptions.length > 0
+                                    ? '输入搜索或选择模型 ID'
+                                    : '手动输入模型 ID'
+                                }
+                                className="w-full rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs font-mono disabled:opacity-50 disabled:cursor-not-allowed"
                               />
-                            )}
+                              {modelOptions.length > 0 && (
+                                <datalist id={datalistId}>
+                                  {modelOptions.map((m) => (
+                                    <option key={m} value={m} />
+                                  ))}
+                                </datalist>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -633,17 +776,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                   <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-2.5">
                     <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--kb-muted)]">
                       <KeyRound className="w-3.5 h-3.5" />
-                      公网访问鉴权 Token（浏览器本地缓存）
+                      公网访问会话鉴权（HttpOnly Cookie）
                     </div>
                     <p className="text-xs text-[var(--kb-muted)]">
-                      当服务端配置了环境变量 <code className="font-mono">KB_API_TOKEN</code> 时，请在此填入对应 Token 以便 Web/手机端通过校验。
+                      当服务端配置了环境变量 <code className="font-mono">KB_API_TOKEN</code> 时，输入 Token 将建立安全 HttpOnly 会话，不会在浏览器 localStorage 留存明文密钥。
                     </p>
                     <div className="flex gap-2">
                       <input
                         type="password"
                         value={apiToken}
                         onChange={(e) => setApiToken(e.target.value)}
-                        placeholder="未开启服务端鉴权时可留空"
+                        placeholder="输入服务端 KB_API_TOKEN 以重新建立会话"
                         className="flex-1 rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs font-mono"
                       />
                       <button
@@ -653,12 +796,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                             const trimmed = apiToken.trim();
                             if (trimmed) {
                               await api.createSession(trimmed);
-                              saveToken(trimmed);
-                              flash('Token 验证成功，已建立安全会话');
+                              setApiToken('');
+                              flash('Token 验证成功，已建立安全 HttpOnly 会话');
                             } else {
                               await api.clearSession();
-                              saveToken('');
-                              flash('已清除本地 Token 与会话');
+                              flash('已清除当前浏览器会话');
                             }
                             onUpdated();
                           } catch (err: any) {
@@ -667,7 +809,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         }}
                         className="px-3.5 py-2 text-xs font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white"
                       >
-                        保存 Token
+                        {apiToken.trim() ? '验证并登录' : '退出会话'}
                       </button>
                     </div>
                   </div>
@@ -699,7 +841,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                   <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-2">
                     <h4 className="text-sm font-medium">内置 MCP Server（让 AI 助手检索你的知识库）</h4>
                     <p className="text-xs text-[var(--kb-muted)]">
-                      支持 <code className="font-mono">search_knowledge</code>、<code className="font-mono">get_document</code>、<code className="font-mono">list_tags</code>、<code className="font-mono">ingest_url</code> 工具，直接配置 Streamable HTTP 端点：
+                      支持 <code className="font-mono">search_knowledge</code>、<code className="font-mono">get_document</code>、<code className="font-mono">list_tags</code>、<code className="font-mono">ingest_url</code>、<code className="font-mono">ingest_text</code>、<code className="font-mono">get_job_status</code>、<code className="font-mono">save_notes</code> 工具，直接配置 Streamable HTTP 端点：
                     </p>
                     <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 font-mono text-xs">
                       <span className="truncate">{`${origin}/mcp`}</span>

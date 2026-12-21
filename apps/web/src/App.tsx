@@ -27,7 +27,7 @@ import {
   Tag,
   XCircle,
 } from 'lucide-react';
-import { api, ApiError, createEventStream, getSavedToken, saveToken, type StatsResponse } from './api';
+import { api, ApiError, consumeLegacyToken, createEventStream, type StatsResponse } from './api';
 import { CaptureModal } from './components/CaptureModal';
 import { DocumentReader } from './components/DocumentReader';
 import { SettingsModal } from './components/SettingsModal';
@@ -58,6 +58,8 @@ export function App() {
   const [jobsPanelOpen, setJobsPanelOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState<'library' | 'jobs'>('library');
   const [loadingDocs, setLoadingDocs] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
@@ -65,7 +67,27 @@ export function App() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
 
+  const PAGE_SIZE = 40;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const refreshMetaRef = useRef<() => Promise<void>>(async () => {});
+  const refreshDocumentsRef = useRef<() => Promise<void>>(async () => {});
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // Reset mobile-only jobs nav when resizing back to desktop breakpoint
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setMobileNav('library');
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -120,7 +142,8 @@ export function App() {
         category: categoryFilter,
         platform: platformFilter,
         tag: tagFilter || undefined,
-        limit: 80,
+        limit: PAGE_SIZE,
+        offset: 0,
       });
       setDocs(res.items);
       setTotalDocs(res.total);
@@ -133,6 +156,32 @@ export function App() {
     }
   }, [query, statusFilter, categoryFilter, platformFilter, tagFilter]);
 
+  const handleLoadMore = async () => {
+    if (loadingMore || docs.length >= totalDocs) return;
+    setLoadingMore(true);
+    try {
+      const res = await api.listDocuments({
+        q: query.trim() || undefined,
+        status: statusFilter,
+        category: categoryFilter,
+        platform: platformFilter,
+        tag: tagFilter || undefined,
+        limit: PAGE_SIZE,
+        offset: docs.length,
+      });
+      setDocs((prev) => {
+        const seen = new Set(prev.map((d) => d.id));
+        const extra = res.items.filter((d) => !seen.has(d.id));
+        return [...prev, ...extra];
+      });
+      setTotalDocs(res.total);
+    } catch (err: any) {
+      showToast(err?.message || '加载更多文档失败');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   // Bootstrap session cookie on initial load so <img> assets & SSE work when KB_API_TOKEN is enabled
   useEffect(() => {
     let cancelled = false;
@@ -141,16 +190,15 @@ export function App() {
         const health = await api.health();
         if (cancelled) return;
         if (health.auth_required) {
-          const saved = getSavedToken();
-          if (saved) {
+          const legacyToken = consumeLegacyToken();
+          if (legacyToken) {
             try {
-              await api.createSession(saved);
+              await api.createSession(legacyToken);
               if (!cancelled) {
                 setAuthRequired(false);
                 setAuthVersion((v) => v + 1);
               }
             } catch {
-              saveToken('');
               if (!cancelled) setAuthRequired(true);
             }
           } else {
@@ -187,7 +235,6 @@ export function App() {
     setAuthError(null);
     try {
       await api.createSession(token);
-      saveToken(token);
       setAuthTokenInput('');
       setAuthRequired(false);
       setAuthVersion((v) => v + 1);
@@ -211,9 +258,18 @@ export function App() {
     return () => clearTimeout(timer);
   }, [authReady, authRequired, authVersion, refreshDocuments]);
 
+  useEffect(() => {
+    refreshMetaRef.current = refreshMeta;
+  }, [refreshMeta]);
+
+  useEffect(() => {
+    refreshDocumentsRef.current = refreshDocuments;
+  }, [refreshDocuments]);
+
   // Live SSE stream for async pipeline progress
   useEffect(() => {
     if (!authReady || authRequired) return;
+    let closed = false;
     const es = createEventStream();
     es.addEventListener('job_updated', (evt) => {
       try {
@@ -224,24 +280,53 @@ export function App() {
           return exists ? prev.map((j) => (j.id === job.id ? job : j)) : [job, ...prev].slice(0, 40);
         });
         if (job.stage === 'READY' || job.stage === 'FAILED') {
-          void refreshMeta();
-          void refreshDocuments();
+          void refreshMetaRef.current();
+          void refreshDocumentsRef.current();
         }
       } catch {
         // ignore
       }
     });
     es.addEventListener('document_updated', () => {
-      void refreshMeta();
-      void refreshDocuments();
+      void refreshMetaRef.current();
+      void refreshDocumentsRef.current();
     });
-    return () => es.close();
-  }, [authReady, authRequired, authVersion, refreshDocuments, refreshMeta]);
+    es.addEventListener('document_deleted', (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data);
+        if (data?.doc_id) {
+          setSelectedDocId((prev) => (prev === data.doc_id ? null : prev));
+        }
+      } catch {
+        // ignore
+      }
+      void refreshMetaRef.current();
+      void refreshDocumentsRef.current();
+    });
+    es.onerror = () => {
+      if (closed) return;
+      void api.stats().catch((err) => {
+        if (!closed && err instanceof ApiError && err.status === 401) {
+          es.close();
+          setAuthRequired(true);
+        }
+      });
+    };
+    return () => {
+      closed = true;
+      es.close();
+    };
+  }, [authReady, authRequired, authVersion]);
 
   const activeJobsCount = jobs.filter((j) => j.stage !== 'READY' && j.stage !== 'FAILED').length;
 
   const handleRetryJob = async (jobId: string) => {
-    await api.retryJob(jobId);
+    try {
+      await api.retryJob(jobId);
+      showToast('已重新触发解析任务');
+    } catch (err: any) {
+      showToast(err?.message || '重试任务失败');
+    }
   };
 
   return (
@@ -508,6 +593,35 @@ export function App() {
                     <option value="archived">已归档</option>
                   </select>
 
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="md:hidden text-[11px] rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-2 py-1 focus:outline-none"
+                  >
+                    <option value="all">全部分类</option>
+                    {DEFAULT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={tagFilter || ''}
+                    onChange={(e) => setTagFilter(e.target.value || null)}
+                    className="md:hidden text-[11px] rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-2 py-1 focus:outline-none max-w-[110px]"
+                  >
+                    <option value="">全部标签</option>
+                    {tags
+                      .filter((t) => t.doc_count > 0)
+                      .slice(0, 40)
+                      .map((t) => (
+                        <option key={t.id} value={t.name}>
+                          #{t.name} ({t.doc_count})
+                        </option>
+                      ))}
+                  </select>
+
                   <span className="ml-auto text-[11px] font-mono text-[var(--kb-muted)] shrink-0">
                     {loadingDocs ? '检索中...' : `${totalDocs} 篇`}
                   </span>
@@ -558,6 +672,20 @@ export function App() {
                     </button>
                   );
                 })}
+
+                {docs.length < totalDocs && (
+                  <div className="p-3 text-center">
+                    <button
+                      onClick={() => void handleLoadMore()}
+                      disabled={loadingMore}
+                      className="w-full py-2 text-xs font-medium rounded-xl border border-[var(--kb-border)] bg-[var(--kb-panel)] hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] disabled:opacity-50 transition"
+                    >
+                      {loadingMore
+                        ? '加载中...'
+                        : `加载更多（已显示 ${docs.length} / ${totalDocs} 篇）`}
+                    </button>
+                  </div>
+                )}
 
                 {!loadingDocs && docs.length === 0 && (
                   <div className="py-16 px-6 text-center space-y-3">
@@ -672,10 +800,22 @@ export function App() {
         initialUrlText={initialShareText}
         onClose={() => setCaptureOpen(false)}
         onSubmitted={() => {
-          setJobsPanelOpen(true);
+          if (window.innerWidth < 768) {
+            setSelectedDocId(null);
+            setMobileNav('jobs');
+            showToast('采集任务已入队，正在后台解析');
+          } else {
+            setJobsPanelOpen(true);
+          }
           void refreshMeta();
         }}
       />
+
+      {toast && (
+        <div className="fixed top-4 right-4 z-[70] max-w-xs rounded-xl border border-[var(--kb-border)] bg-[var(--kb-panel)] px-3.5 py-2.5 text-xs shadow-xl">
+          {toast}
+        </div>
+      )}
 
       <SettingsModal
         open={settingsOpen}

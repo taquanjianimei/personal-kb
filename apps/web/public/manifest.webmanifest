@@ -1,11 +1,32 @@
 {
+  "id": "/",
   "name": "Personal KB — 个人 AI 知识库",
   "short_name": "Personal KB",
   "description": "多平台链接、文档采集与 AI 摘要标签知识库",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0f1115",
   "theme_color": "#0f1115",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
   "share_target": {
     "action": "/",
     "method": "GET",
