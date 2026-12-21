@@ -12,8 +12,16 @@ services:
       KB_ROOT: /data
       # 线上必须设置强随机 Token，防止知识库与 LLM API Key 裸奔
       KB_API_TOKEN: ${KB_API_TOKEN:?请先在 .env 中设置 KB_API_TOKEN}
+      KB_MAX_UPLOAD_BYTES: ${KB_MAX_UPLOAD_BYTES:-52428800}
     volumes:
+      # 注意：Linux 宿主机首次启动前建议执行 `mkdir -p ./runtime-data && chown -R 1000:1000 ./runtime-data`
+      # 以确保容器内非 root 用户 (bun, UID 1000) 拥有写入权限
       - ./runtime-data:/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       # 默认仅绑定本机 127.0.0.1，供宿主机 Nginx / Caddy / Tailscale Funnel 反代
       # 若无反代想直连 IP，可在 .env 中设为 BIND_HOST=0.0.0.0（不推荐公网明文 HTTP）
@@ -48,6 +56,11 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   caddy_data:

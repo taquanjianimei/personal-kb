@@ -2,7 +2,8 @@
 # 1) 已备案域名走标准 443：改成 kb.yourdomain.com
 # 2) 未备案过渡期走非标端口/IP：保持 :80 或改 :8443（并配合 HTTPS 证书）
 {$SITE_ADDRESS::80} {
-	encode gzip zstd
+	@compressible not path /api/events
+	encode @compressible gzip zstd
 
 	request_body {
 		max_size 50MB

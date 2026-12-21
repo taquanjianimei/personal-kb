@@ -1,7 +1,7 @@
 # 部署在国内中转 VPS 上：零数据、零文档、零 API Key，仅做加密转发 + HTTPS 终结
 services:
   frps:
-    image: fatedier/frps:latest
+    image: fatedier/frps:v0.61.1
     container_name: kb-frps
     restart: unless-stopped
     volumes:
@@ -10,6 +10,11 @@ services:
       # 仅对外暴露 frp 加密隧道端口；3860 仅在 Docker 内网供 Caddy 访问
       - "7000:7000"
     command: ["-c", "/etc/frp/frps.toml"]
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   caddy:
     image: caddy:2-alpine
@@ -26,6 +31,11 @@ services:
       - ./Caddyfile.relay:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   caddy_data:

@@ -1,5 +1,7 @@
 {$SITE_ADDRESS::80} {
-	encode gzip zstd
+	# 排除 /api/events SSE 流，避免压缩层缓冲影响实时推送
+	@compressible not path /api/events
+	encode @compressible gzip zstd
 
 	# 允许较大文档（PDF / DOCX）上传
 	request_body {
