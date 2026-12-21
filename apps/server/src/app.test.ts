@@ -11,6 +11,10 @@ process.env.KB_ROOT = tempRoot;
 const { app } = await import('./index');
 const { CONFIG, PATHS } = await import('./config');
 const { db } = await import('./db');
+const { assertSafePublicUrl, isPrivateOrReservedIp } = await import('./fetcher');
+const { parseVaultMarkdown, resolveVaultFile } = await import('./vault');
+const { parseJsonLoose, resolveModelForRole } = await import('./providers');
+const { recoverInterruptedJobs, reindexVaultFromDisk } = await import('./pipeline');
 
 afterAll(() => {
   try {
@@ -287,5 +291,267 @@ describe('Online Deployment Auth & Security Hardening', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize' }),
     });
     expect(mcpRes.status).toBe(200);
+
+    // 9. Derived session cookie never leaks raw KB_API_TOKEN
+    expect(cookiePair).not.toContain(testToken);
+
+    // 10. Cookie-auth mutation without Origin/Referer is blocked (403)
+    const noOriginCsrf = await app.request('/api/ingest/text', {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        Host: 'kb.example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ content: 'blocked-no-origin' }),
+    });
+    expect(noOriginCsrf.status).toBe(403);
+
+    // 11. Asset directory dot-segment and subdirectory return 404 instead of EISDIR 500 or SPA 200
+    mkdirSync(join(sampleDocDir, 'subdir'), { recursive: true });
+    const dotAssetRes = await app.request('/api/assets/doc_auth_test/%2e', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(dotAssetRes.status).toBe(404);
+    const subDirAssetRes = await app.request('/api/assets/doc_auth_test/subdir', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(subDirAssetRes.status).toBe(404);
+    const unknownApiRes = await app.request('/api/does-not-exist', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(unknownApiRes.status).toBe(404);
+
+    // 12. Brute-force login rate limit returns 429 after repeated failures
+    const bruteIp = '203.0.113.99';
+    for (let i = 0; i < 10; i += 1) {
+      const r = await app.request('/api/auth/session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': bruteIp,
+        },
+        body: JSON.stringify({ token: 'bad-attempt' }),
+      });
+      expect(r.status).toBe(401);
+    }
+    const throttled = await app.request('/api/auth/session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': bruteIp,
+      },
+      body: JSON.stringify({ token: 'bad-attempt' }),
+    });
+    expect(throttled.status).toBe(429);
+  });
+
+  test('blocks SSRF targets, invalid clip protocols, vault sibling bypass, and preserves notes on clip force=true', async () => {
+    CONFIG.KB_API_TOKEN = '';
+
+    expect(isPrivateOrReservedIp('127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('169.254.169.254')).toBe(true);
+    expect(isPrivateOrReservedIp('10.20.30.40')).toBe(true);
+    expect(isPrivateOrReservedIp('192.168.1.1')).toBe(true);
+    expect(isPrivateOrReservedIp('::1')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
+
+    await expect(assertSafePublicUrl('http://127.0.0.1:3860/api/stats')).rejects.toThrow();
+    await expect(assertSafePublicUrl('http://localhost:3860/')).rejects.toThrow();
+    await expect(assertSafePublicUrl('http://169.254.169.254/latest/meta-data/')).rejects.toThrow();
+    await expect(assertSafePublicUrl('file:///etc/passwd')).rejects.toThrow();
+    await expect(assertSafePublicUrl('javascript:alert(1)')).rejects.toThrow();
+
+    // Sibling path traversal guard in vault.ts
+    expect(() => resolveVaultFile('../vault-evil/secret.md')).toThrow();
+
+    // Reject javascript: clip URL
+    const badClip = await app.request('/api/ingest/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'javascript:alert(1)', text: 'xss' }),
+    });
+    expect(badClip.status).toBe(400);
+
+    // Clip initial + save notes + force re-clip preserves notes and avoids UNIQUE crash
+    const clipUrl = 'https://example.com/clip-force-test';
+    const firstClip = await app.request('/api/ingest/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: clipUrl, title: 'Clip V1', markdown: '第一版正文内容足够长以供测试。' }),
+    });
+    expect(firstClip.status).toBe(202);
+    const firstDone = await waitForJobReady(((await firstClip.json()) as any).id);
+    expect(firstDone.stage).toBe('READY');
+
+    const noteSave = await app.request(`/api/documents/${firstDone.doc_id}/notes`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ personal_notes: '我的强制重剪藏批注' }),
+    });
+    expect(noteSave.status).toBe(200);
+
+    const secondClip = await app.request('/api/ingest/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: clipUrl,
+        title: 'Clip V2',
+        markdown: '第二版更新后的正文内容足够长以供测试。',
+        force: true,
+      }),
+    });
+    expect(secondClip.status).toBe(202);
+    const secondDone = await waitForJobReady(((await secondClip.json()) as any).id);
+    expect(secondDone.stage).toBe('READY');
+    expect(secondDone.doc_id).toBe(firstDone.doc_id);
+
+    const detail: any = await (await app.request(`/api/documents/${firstDone.doc_id}`)).json();
+    expect(detail.personal_notes).toBe('我的强制重剪藏批注');
+
+    // Non-numeric limit/offset handled safely
+    const badQuery = await app.request('/api/documents?limit=abc&offset=xyz');
+    expect(badQuery.status).toBe(200);
+  });
+
+  test('syncs FTS5 on PATCH title/body, cleans deleted files on reindex, parses inline tags & think blocks, and guards vision_model fallback', async () => {
+    CONFIG.KB_API_TOKEN = '';
+
+    // 1. parseJsonLoose strips <think>{...}</think> blocks cleanly
+    const thinkJson = parseJsonLoose('<think>先思考一下 {"draft": 1}</think>\n```json\n{"title":"实测标题","summary":"摘要"}\n```');
+    expect(thinkJson.title).toBe('实测标题');
+
+    // 2. parseVaultMarkdown handles Obsidian inline tags: [a, b]
+    const inlineParsed = parseVaultMarkdown([
+      '---',
+      'id: "doc_inline_test"',
+      'title: "Inline Tags"',
+      'tags: [RAG, "AI 工程", \'LLM\']',
+      '---',
+      '',
+      '## 原文归档',
+      '<!-- ORIGINAL_CONTENT_START -->',
+      '正文测试',
+    ].join('\n'));
+    expect(inlineParsed?.tags).toEqual(['RAG', 'AI 工程', 'LLM']);
+
+    // 3. vision_model does not silently fall back to text-only providers
+    const provRes = await app.request('/api/providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'TextOnly',
+        type: 'openai-compatible',
+        base_url: 'https://api.openai.com/v1',
+        default_model: 'gpt-4o-mini',
+      }),
+    });
+    const prov: any = await provRes.json();
+    expect(resolveModelForRole('summary_model')?.provider.id).toBe(prov.id);
+    expect(resolveModelForRole('vision_model')).toBeNull();
+    await app.request(`/api/providers/${prov.id}`, { method: 'DELETE' });
+
+    // 4. PATCH updates title + body_markdown and immediately reflects in FTS5 search
+    const createRes = await app.request('/api/ingest/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '旧标题占位', content: '原始正文内容' }),
+    });
+    const done = await waitForJobReady(((await createRes.json()) as any).id);
+    const patchRes = await app.request(`/api/documents/${done.doc_id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '量子纠错编码新标题',
+        body_markdown: '补充一段包含表面码容错阈值的全新正文。',
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const ftsHit: any = await (
+      await app.request(`/api/documents?q=${encodeURIComponent('表面码容错阈值')}`)
+    ).json();
+    expect(ftsHit.items.some((d: any) => d.id === done.doc_id)).toBe(true);
+
+    // 5. Removing Vault file from disk + reindex removes stale DB record
+    const detail: any = await (await app.request(`/api/documents/${done.doc_id}`)).json();
+    rmSync(resolveVaultFile(detail.file_path), { force: true });
+    const reindexRes = reindexVaultFromDisk();
+    expect(reindexRes.removed).toBeGreaterThanOrEqual(1);
+    expect((await app.request(`/api/documents/${done.doc_id}`)).status).toBe(404);
+
+    // 6. Startup recovery marks interrupted mid-flight jobs as FAILED
+    const stuckId = 'job_stuck_recovery_test';
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO jobs (id, doc_id, input_type, input_preview, input_payload, stage, retry_count, error_stage, error_message, stage_logs, created_at, updated_at)
+       VALUES (?, NULL, 'text', 'stuck', '{}', 'FETCHING', 0, NULL, NULL, '[]', ?, ?)`
+    ).run(stuckId, now, now);
+    const rec = recoverInterruptedJobs();
+    expect(rec.markedFailed).toBeGreaterThanOrEqual(1);
+    const recoveredJob: any = await (await app.request(`/api/jobs/${stuckId}`)).json();
+    expect(recoveredJob.stage).toBe('FAILED');
+  });
+
+  test('supports image file upload archiving and extended MCP protocol & tools', async () => {
+    CONFIG.KB_API_TOKEN = '';
+
+    // 1. Uploading PNG image embeds asset link instead of decoding binary as UTF-8
+    const form = new FormData();
+    const fakePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+    form.append('file', new File([fakePng], '架构草图.png', { type: 'image/png' }));
+    const upRes = await app.request('/api/ingest/file', { method: 'POST', body: form });
+    expect(upRes.status).toBe(202);
+    const imgJob = await waitForJobReady(((await upRes.json()) as any).id);
+    expect(imgJob.stage).toBe('READY');
+
+    const imgDetail: any = await (await app.request(`/api/documents/${imgJob.doc_id}`)).json();
+    expect(imgDetail.body_markdown).toContain('![架构草图](../../assets/');
+    expect(imgDetail.assets.some((a: string) => a.includes('架构草图.png'))).toBe(true);
+
+    // 2. GET /mcp returns 405 instead of SPA HTML
+    const getMcp = await app.request('/mcp', { method: 'GET' });
+    expect(getMcp.status).toBe(405);
+
+    // 3. MCP ping, get_job_status, and save_notes work end-to-end
+    const pingRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'ping' }),
+    });
+    expect(pingRes.status).toBe(200);
+    expect(((await pingRes.json()) as any).result).toEqual({});
+
+    const statusRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'get_job_status', arguments: { job_id: imgJob.id } },
+      }),
+    });
+    const statusJson: any = await statusRes.json();
+    expect(JSON.parse(statusJson.result.content[0].text).doc_id).toBe(imgJob.doc_id);
+
+    const saveNoteRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: {
+          name: 'save_notes',
+          arguments: { id: imgJob.doc_id, personal_notes: '由 MCP 助手写入的批注' },
+        },
+      }),
+    });
+    const saveNoteJson: any = await saveNoteRes.json();
+    expect(saveNoteJson.result.isError).toBeUndefined();
+    const afterNote: any = await (await app.request(`/api/documents/${imgJob.doc_id}`)).json();
+    expect(afterNote.personal_notes).toBe('由 MCP 助手写入的批注');
   });
 });

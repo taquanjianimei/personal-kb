@@ -8,15 +8,41 @@ export interface ParsedFileContent {
   title: string;
   platform: Platform;
   markdown: string;
+  imageForVision?: { mime: string; data: string };
 }
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
 
 export async function parseUploadedFile(
   filename: string,
-  buffer: Uint8Array
+  buffer: Uint8Array,
+  savedAssetRelPath?: string
 ): Promise<ParsedFileContent> {
   const ext = extname(filename).toLowerCase();
   const baseTitle = basename(filename, ext).replace(/[_-]+/g, ' ').trim() || filename;
   const platform = detectPlatform(null, filename);
+
+  if (IMAGE_MIME_BY_EXT[ext]) {
+    const mime = IMAGE_MIME_BY_EXT[ext]!;
+    const imgLine = savedAssetRelPath
+      ? `![${baseTitle}](${savedAssetRelPath})`
+      : `已归档图片文件：${filename}`;
+    return {
+      title: baseTitle,
+      platform: 'manual',
+      markdown: imgLine,
+      imageForVision:
+        buffer.byteLength > 0 && buffer.byteLength <= 6 * 1024 * 1024
+          ? { mime, data: Buffer.from(buffer).toString('base64') }
+          : undefined,
+    };
+  }
 
   if (ext === '.md' || ext === '.markdown' || ext === '.txt' || ext === '.csv' || ext === '.json') {
     const text = new TextDecoder('utf-8').decode(buffer).trim();

@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
-import { getDocumentById, listDocuments, listTags } from './db';
-import { enqueueTextJob, enqueueUrlJob } from './pipeline';
-import { readVaultDocument } from './vault';
+import { getDocumentById, getJobById, listDocuments, listTags, upsertDocument } from './db';
+import { broadcastEvent, enqueueTextJob, enqueueUrlJob } from './pipeline';
+import { readVaultDocument, writeVaultDocument } from './vault';
 
 const MCP_TOOLS = [
   {
@@ -10,11 +10,11 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '搜索关键词（支持中文分词）' },
+        query: { type: 'string', description: '搜索关键词（支持中文分词与 BM25 相关性排序）' },
         tag: { type: 'string', description: '按指定标签过滤' },
         category: { type: 'string', description: '按大类过滤' },
         platform: { type: 'string', description: '按来源平台过滤（blog/zhihu/x/xiaohongshu/pdf等）' },
-        limit: { type: 'number', description: '返回数量上限（默认 10）' },
+        limit: { type: 'number', description: '返回数量上限（默认 10，最大 50）' },
       },
     },
   },
@@ -60,6 +60,29 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'get_job_status',
+    description: '查询异步采集任务的当前进度、阶段日志与入库后的文档 ID。',
+    inputSchema: {
+      type: 'object',
+      required: ['job_id'],
+      properties: {
+        job_id: { type: 'string', description: '任务 ID，例如 job_xxx' },
+      },
+    },
+  },
+  {
+    name: 'save_notes',
+    description: '更新指定文档的个人批注区（独立持久化至 Vault Markdown 与全文索引）。',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'personal_notes'],
+      properties: {
+        id: { type: 'string', description: '文档 ID，例如 doc_xxx' },
+        personal_notes: { type: 'string', description: '个人批注内容（支持 Markdown）' },
+      },
+    },
+  },
 ];
 
 export async function handleMcpRequest(c: Context) {
@@ -86,7 +109,11 @@ export async function handleMcpRequest(c: Context) {
     });
   }
 
-  if (method === 'notifications/initialized') {
+  if (method === 'ping') {
+    return c.json({ jsonrpc: '2.0', id, result: {} });
+  }
+
+  if (method.startsWith('notifications/')) {
     return c.body(null, 204);
   }
 
@@ -104,35 +131,71 @@ export async function handleMcpRequest(c: Context) {
     try {
       let textResult = '';
       if (toolName === 'search_knowledge') {
+        const rawLimit = Number(args.limit ?? 10);
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 10;
         const res = listDocuments({
-          q: args.query,
-          tag: args.tag,
-          category: args.category,
-          platform: args.platform,
-          limit: Number(args.limit ?? 10),
+          q: args.query ? String(args.query) : undefined,
+          tag: args.tag ? String(args.tag) : undefined,
+          category: args.category ? String(args.category) : undefined,
+          platform: args.platform ? String(args.platform) : undefined,
+          limit,
         });
         textResult = JSON.stringify(res, null, 2);
       } else if (toolName === 'get_document') {
-        const doc = getDocumentById(String(args.id ?? ''));
+        const docId = String(args.id ?? '').trim();
+        if (!docId) throw new Error('缺少文档 id');
+        const doc = getDocumentById(docId);
         if (!doc) throw new Error('未找到文档');
         const vault = readVaultDocument(doc.file_path);
         textResult = vault?.raw ?? JSON.stringify(doc, null, 2);
       } else if (toolName === 'list_tags') {
         textResult = JSON.stringify(listTags(), null, 2);
       } else if (toolName === 'ingest_url') {
+        const input = String(args.input ?? '').trim();
+        if (!input) throw new Error('input 不能为空');
         const job = enqueueUrlJob({
-          input: String(args.input ?? ''),
+          input,
           tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
           category: args.category ? String(args.category) : undefined,
         });
         textResult = JSON.stringify(job, null, 2);
       } else if (toolName === 'ingest_text') {
+        const content = String(args.content ?? '').trim();
+        if (!content) throw new Error('content 不能为空');
         const job = enqueueTextJob({
           title: args.title ? String(args.title) : undefined,
-          content: String(args.content ?? ''),
+          content,
           tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
         });
         textResult = JSON.stringify(job, null, 2);
+      } else if (toolName === 'get_job_status') {
+        const jobId = String(args.job_id ?? '').trim();
+        if (!jobId) throw new Error('缺少 job_id');
+        const job = getJobById(jobId);
+        if (!job) throw new Error('任务不存在');
+        textResult = JSON.stringify(job, null, 2);
+      } else if (toolName === 'save_notes') {
+        const docId = String(args.id ?? '').trim();
+        if (!docId) throw new Error('缺少文档 id');
+        const existing = getDocumentById(docId);
+        if (!existing) throw new Error('未找到文档');
+        const vault = readVaultDocument(existing.file_path);
+        if (!vault?.parsed) throw new Error('未找到对应的 Vault 文件');
+        const notes = String(args.personal_notes ?? '');
+        const now = new Date().toISOString();
+        writeVaultDocument(existing.file_path, {
+          ...vault.parsed,
+          personal_notes: notes,
+          updated_at: now,
+        });
+        upsertDocument({
+          ...existing,
+          updated_at: now,
+          bodyForFts: `${notes}\n${vault.parsed.body_markdown}`,
+        });
+        const updated = getDocumentById(docId)!;
+        broadcastEvent({ type: 'document_updated', doc: updated });
+        textResult = JSON.stringify({ ok: true, id: docId, updated_at: now }, null, 2);
       } else {
         return c.json({
           jsonrpc: '2.0',

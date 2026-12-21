@@ -247,6 +247,16 @@ export function extractUrlFromShareText(raw: string): string | null {
   return match[0].replace(/[.,;!?，。；！？、]+$/, '');
 }
 
+export function isSafeHttpUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl.trim());

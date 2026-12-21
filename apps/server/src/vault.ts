@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { DocStatus, Platform, SourceType } from '@kb/shared';
 import { slugifyFilename } from '@kb/shared';
 import { PATHS } from './config';
+
+const VAULT_ROOT_PREFIX = PATHS.VAULT_DIR.endsWith(sep) ? PATHS.VAULT_DIR : PATHS.VAULT_DIR + sep;
+const ASSETS_ROOT_PREFIX = PATHS.VAULT_ASSETS_DIR.endsWith(sep)
+  ? PATHS.VAULT_ASSETS_DIR
+  : PATHS.VAULT_ASSETS_DIR + sep;
 
 const NOTES_START = '<!-- PERSONAL_NOTES_START -->';
 const NOTES_END = '<!-- PERSONAL_NOTES_END -->';
@@ -62,10 +67,22 @@ export function buildRelativeDocPath(docId: string, title: string, dateIso: stri
 
 export function resolveVaultFile(relativePath: string): string {
   const full = resolve(PATHS.VAULT_DIR, relativePath);
-  if (!full.startsWith(PATHS.VAULT_DIR)) {
+  if (!full.startsWith(VAULT_ROOT_PREFIX)) {
     throw new Error('非法的 Vault 文件路径');
   }
   return full;
+}
+
+function resolveDocAssetsDir(docId: string): string {
+  const safeDocId = docId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeDocId) {
+    throw new Error('非法的文档 ID');
+  }
+  const dir = resolve(PATHS.VAULT_ASSETS_DIR, safeDocId);
+  if (!dir.startsWith(ASSETS_ROOT_PREFIX)) {
+    throw new Error('非法的资产目录路径');
+  }
+  return dir;
 }
 
 export function renderVaultMarkdown(doc: VaultDocumentModel): string {
@@ -76,7 +93,7 @@ export function renderVaultMarkdown(doc: VaultDocumentModel): string {
 
   const keyPointLines =
     doc.key_points.length > 0
-      ? doc.key_points.map((pt) => `- ${pt.trim()}`).join('\n')
+      ? doc.key_points.map((pt) => `- ${pt.replace(/\r?\n+/g, ' ').trim()}`).join('\n')
       : '- 暂无提炼要点';
 
   const summaryBlock = (doc.summary || '暂无摘要')
@@ -153,7 +170,17 @@ export function parseVaultMarkdown(raw: string): VaultDocumentModel | null {
     if (!kv) continue;
     const [, key, val] = kv;
     if (key === 'tags') {
-      if (val.trim() === '[]') {
+      const trimmedVal = val.trim();
+      if (trimmedVal === '[]') {
+        inTags = false;
+      } else if (trimmedVal.startsWith('[') && trimmedVal.endsWith(']')) {
+        const inner = trimmedVal.slice(1, -1).trim();
+        if (inner) {
+          for (const part of inner.split(',')) {
+            const cleaned = unquoteYaml(part);
+            if (cleaned) tags.push(cleaned);
+          }
+        }
         inTags = false;
       } else {
         inTags = true;
@@ -249,14 +276,14 @@ export function deleteVaultDocument(relativePath: string, docId: string) {
   if (existsSync(fullPath)) {
     rmSync(fullPath, { force: true });
   }
-  const assetsDir = join(PATHS.VAULT_ASSETS_DIR, docId);
+  const assetsDir = resolveDocAssetsDir(docId);
   if (existsSync(assetsDir)) {
     rmSync(assetsDir, { recursive: true, force: true });
   }
 }
 
 export function listDocAssets(docId: string): string[] {
-  const assetsDir = join(PATHS.VAULT_ASSETS_DIR, docId);
+  const assetsDir = resolveDocAssetsDir(docId);
   if (!existsSync(assetsDir)) return [];
   return readdirSync(assetsDir).filter((f) => {
     const st = statSync(join(assetsDir, f));
@@ -265,10 +292,17 @@ export function listDocAssets(docId: string): string[] {
 }
 
 export function saveDocAsset(docId: string, filename: string, data: Uint8Array): string {
-  const dir = join(PATHS.VAULT_ASSETS_DIR, docId);
+  const dir = resolveDocAssetsDir(docId);
   mkdirSync(dir, { recursive: true });
-  const safeName = filename.replace(/[^a-zA-Z0-9._-]+/g, '_');
-  const target = join(dir, safeName);
+  const safeName = filename
+    .replace(/[/\\:*?"<>|\x00-\x1f]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 120) || 'asset.bin';
+  const target = resolve(dir, safeName);
+  if (!target.startsWith(dir + sep)) {
+    throw new Error('非法的资产文件名');
+  }
   writeFileSync(target, data);
   return safeName;
 }

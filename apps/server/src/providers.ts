@@ -112,6 +112,43 @@ export async function fetchProviderModels(provider: ProviderConfig): Promise<Mod
     .filter((m) => m.id);
 }
 
+function extractOpenAiContent(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => (typeof part === 'string' ? part : String(part?.text ?? '')))
+      .join('\n')
+      .trim();
+  }
+  return '';
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+async function fetchWithRetry(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      if (isRetryableStatus(res.status) && attempt === 0) {
+        void res.body?.cancel();
+        await Bun.sleep(1500);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await Bun.sleep(1200);
+        continue;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
 async function callLLMText(
   provider: ProviderConfig,
   model: string,
@@ -133,27 +170,30 @@ async function callLLMText(
           ]
         : userPrompt;
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(provider.api_key ? { Authorization: `Bearer ${provider.api_key}` } : {}),
+    const res = await fetchWithRetry(
+      `${baseUrl}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(provider.api_key ? { Authorization: `Bearer ${provider.api_key}` } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+        }),
       },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-      }),
-      signal: AbortSignal.timeout(90000),
-    });
+      90000
+    );
     if (!res.ok) {
       throw new Error(`Provider ${provider.name} 调用失败 (${res.status}): ${(await res.text()).slice(0, 260)}`);
     }
     const json: any = await res.json();
-    return String(json?.choices?.[0]?.message?.content ?? '').trim();
+    return extractOpenAiContent(json?.choices?.[0]?.message?.content);
   }
 
   if (provider.type === 'gemini') {
@@ -166,15 +206,18 @@ async function callLLMText(
     const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(
       provider.api_key
     )}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: { temperature: 0.2 },
-      }),
-      signal: AbortSignal.timeout(90000),
-    });
+    const res = await fetchWithRetry(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: { temperature: 0.2 },
+        }),
+      },
+      90000
+    );
     if (!res.ok) {
       throw new Error(`Gemini 调用失败 (${res.status}): ${(await res.text()).slice(0, 260)}`);
     }
@@ -196,21 +239,25 @@ async function callLLMText(
         });
       }
     }
-    const res = await fetch(`${baseUrl}/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': provider.api_key,
-        'anthropic-version': '2023-06-01',
+    const res = await fetchWithRetry(
+      `${baseUrl}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': provider.api_key,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 2048,
+          temperature: 0.2,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: contentBlocks }],
+        }),
       },
-      body: JSON.stringify({
-        model,
-        max_tokens: 2048,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: contentBlocks }],
-      }),
-      signal: AbortSignal.timeout(90000),
-    });
+      90000
+    );
     if (!res.ok) {
       throw new Error(`Anthropic 调用失败 (${res.status}): ${(await res.text()).slice(0, 260)}`);
     }
@@ -224,30 +271,57 @@ async function callLLMText(
   }
 
   // ollama
-  const res = await fetch(`${baseUrl}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: userPrompt,
-          ...(imagesBase64 && imagesBase64.length > 0
-            ? { images: imagesBase64.map((img) => img.data) }
-            : {}),
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(120000),
-  });
+  const res = await fetchWithRetry(
+    `${baseUrl}/api/chat`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        options: { temperature: 0.2 },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          {
+            role: 'user',
+            content: userPrompt,
+            ...(imagesBase64 && imagesBase64.length > 0
+              ? { images: imagesBase64.map((img) => img.data) }
+              : {}),
+          },
+        ],
+      }),
+    },
+    120000
+  );
   if (!res.ok) {
     throw new Error(`Ollama 调用失败 (${res.status}): ${(await res.text()).slice(0, 260)}`);
   }
   const json: any = await res.json();
   return String(json?.message?.content ?? '').trim();
+}
+
+export async function testProviderConnection(
+  provider: ProviderConfig,
+  modelOverride?: string
+): Promise<{ ok: true; model: string; reply: string; latencyMs: number }> {
+  const model = modelOverride?.trim() || provider.default_model || provider.models_cache[0];
+  if (!model) {
+    throw new Error('请先填写默认模型 ID 或点击「拉取模型」后再测试连通性');
+  }
+  const t0 = Date.now();
+  const reply = await callLLMText(
+    provider,
+    model,
+    '你是一个连通性检测助手，请仅回复 OK。',
+    'ping'
+  );
+  return {
+    ok: true,
+    model,
+    reply: reply.slice(0, 60) || 'OK',
+    latencyMs: Date.now() - t0,
+  };
 }
 
 export function resolveModelForRole(
@@ -272,6 +346,12 @@ export function resolveModelForRole(
     }
   }
 
+  // Only summary_model and tagging_model may fall back to default text providers;
+  // vision_model and embedding_model require explicit route binding to avoid sending images to text-only models.
+  if (role === 'vision_model' || role === 'embedding_model') {
+    return null;
+  }
+
   // Fallback to summary_model route or first enabled provider with a default model
   if (role !== 'summary_model') {
     const summaryRoute = routes.find((r) => r.role === 'summary_model');
@@ -292,9 +372,11 @@ export function resolveModelForRole(
   return null;
 }
 
-function parseJsonLoose(raw: string): any {
-  const cleaned = raw
-    .trim()
+export function parseJsonLoose(raw: string): any {
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+  const cleaned = withoutThink
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim();
@@ -310,7 +392,7 @@ function parseJsonLoose(raw: string): any {
   }
 }
 
-function heuristicFallbackEnrich(req: EnrichRequest): EnrichmentResult {
+export function heuristicFallbackEnrich(req: EnrichRequest): EnrichmentResult {
   const plain = req.content
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -397,7 +479,10 @@ export async function enrichContentWithAI(req: EnrichRequest): Promise<Enrichmen
     return heuristicFallbackEnrich(req);
   }
 
-  const truncatedBody = req.content.slice(0, 28000);
+  const truncatedBody =
+    req.content.length > 28000
+      ? `${req.content.slice(0, 21000)}\n\n[...中间略去 ${req.content.length - 28000} 字...]\n\n${req.content.slice(-7000)}`
+      : req.content;
   const categoriesList = DEFAULT_CATEGORIES.join('、');
   const existingTagsHint =
     req.existingTags.length > 0
@@ -436,7 +521,7 @@ ${truncatedBody}
   );
   const parsed = parseJsonLoose(rawText);
 
-  const validCategory =
+  let validCategory =
     DEFAULT_CATEGORIES.includes(parsed.category)
       ? parsed.category
       : req.preferredCategory && DEFAULT_CATEGORIES.includes(req.preferredCategory as any)
@@ -468,6 +553,9 @@ ${truncatedBody}
         `可选大类: ${categoriesList}\n现有标签: ${existingTagsHint}\n标题: ${parsed.title || req.title}\n摘要: ${parsed.summary || ''}\n初选标签: ${finalTags.join(', ')}`
       );
       const tagParsed = parseJsonLoose(tagRaw);
+      if (!req.preferredCategory && DEFAULT_CATEGORIES.includes(tagParsed.category)) {
+        validCategory = tagParsed.category;
+      }
       if (Array.isArray(tagParsed.tags) && tagParsed.tags.length > 0) {
         finalTags = Array.from(
           new Set([

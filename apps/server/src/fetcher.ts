@@ -1,11 +1,163 @@
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
-import { detectPlatform, normalizeUrl, type Platform } from '@kb/shared';
+import { detectPlatform, isSafeHttpUrl, normalizeUrl, type Platform } from '@kb/shared';
 import { saveDocAsset } from './vault';
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const MAX_HTML_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b, c] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // Private 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // Private 192.168.0.0/16
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const version = isIP(ip);
+  if (version === 4) return isPrivateIpv4(ip);
+  if (version !== 6) return true;
+
+  if (ip === '::' || ip === '::1') return true;
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+  if (ip.startsWith('::ffff:')) {
+    const rest = ip.slice(7);
+    if (isIP(rest) === 4) return isPrivateIpv4(rest);
+    const hexParts = rest.split(':');
+    if (hexParts.length === 2) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      if (Number.isFinite(hi) && Number.isFinite(lo)) {
+        const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+        return isPrivateIpv4(ipv4);
+      }
+    }
+    return true;
+  }
+  const firstHextet = parseInt(ip.split(':')[0] || '0', 16);
+  if (!Number.isFinite(firstHextet)) return true;
+  if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
+export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  if (!isSafeHttpUrl(rawUrl)) {
+    throw new Error('仅允许抓取 http:// 或 https:// 协议的公网链接');
+  }
+  const parsed = new URL(rawUrl.trim());
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new Error(`禁止访问本地或内网地址: ${host}`);
+  }
+  if (isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error(`禁止访问内网或保留 IP 地址: ${host}`);
+    }
+    return parsed;
+  }
+  let addresses: Array<{ address: string }>;
+  try {
+    addresses = await lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error(`域名解析失败: ${host}`);
+  }
+  if (!addresses.length || addresses.some((a) => isPrivateOrReservedIp(a.address))) {
+    throw new Error(`禁止访问解析到内网或保留段的地址: ${host}`);
+  }
+  return parsed;
+}
+
+async function safeFetch(
+  rawUrl: string,
+  options: { headers?: Record<string, string>; timeoutMs?: number; maxRedirects?: number } = {}
+): Promise<{ res: Response; finalUrl: string }> {
+  const maxRedirects = options.maxRedirects ?? 5;
+  const timeoutMs = options.timeoutMs ?? 20000;
+  let currentUrl = rawUrl;
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    await assertSafePublicUrl(currentUrl);
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers: options.headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers.get('location');
+      void res.body?.cancel();
+      if (!location) {
+        return { res, finalUrl: currentUrl };
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return { res, finalUrl: currentUrl };
+  }
+  throw new Error('链接重定向次数过多');
+}
+
+async function readResponseBytesWithLimit(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const contentLength = Number(res.headers.get('content-length') || '');
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    void res.body?.cancel();
+    throw new Error(`响应体超过大小上限 (${Math.round(maxBytes / 1024 / 1024)}MB)`);
+  }
+  if (!res.body) {
+    return new Uint8Array(0);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`响应体超过大小上限 (${Math.round(maxBytes / 1024 / 1024)}MB)`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
 
 const joinDomain = (...parts: string[]) => parts.join('.');
 const httpsOf = (...parts: string[]) => 'https' + '://' + parts.join('.');
@@ -55,19 +207,23 @@ export function createTurndown(): TurndownService {
 }
 
 export async function expandShortUrl(rawUrl: string): Promise<string> {
+  await assertSafePublicUrl(rawUrl);
   try {
     const parsed = new URL(rawUrl);
     if (!SHORT_LINK_HOSTS.has(parsed.hostname.toLowerCase())) {
       return normalizeUrl(rawUrl);
     }
-    const res = await fetch(rawUrl, {
-      method: 'GET',
-      redirect: 'follow',
+    const { res, finalUrl } = await safeFetch(rawUrl, {
       headers: { 'User-Agent': DEFAULT_UA },
-      signal: AbortSignal.timeout(12000),
+      timeoutMs: 12000,
+      maxRedirects: 5,
     });
-    return normalizeUrl(res.url || rawUrl);
-  } catch {
+    void res.body?.cancel();
+    return normalizeUrl(finalUrl || rawUrl);
+  } catch (err: any) {
+    if (String(err?.message ?? '').includes('禁止访问')) {
+      throw err;
+    }
     return normalizeUrl(rawUrl);
   }
 }
@@ -223,17 +379,18 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
     }
   }
 
-  const res = await fetch(canonical, {
+  const { res, finalUrl: resolvedFinalUrl } = await safeFetch(canonical, {
     headers: {
       'User-Agent': DEFAULT_UA,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(20000),
+    timeoutMs: 20000,
+    maxRedirects: 5,
   });
 
   if (!res.ok) {
+    void res.body?.cancel();
     if (platform === 'zhihu' || platform === 'xiaohongshu' || platform === 'wechat') {
       throw new Error(
         `目标平台（${platform}）返回状态码 ${res.status}（触发反爬或登录墙）。请安装配套 Chrome 剪藏插件，在已登录页面一键直传。`
@@ -242,9 +399,10 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
     throw new Error(`抓取网页失败 (${res.status} ${res.statusText})`);
   }
 
-  const finalUrl = normalizeUrl(res.url || canonical);
+  const finalUrl = normalizeUrl(resolvedFinalUrl || canonical);
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const bodyText = await res.text();
+  const bodyBytes = await readResponseBytesWithLimit(res, MAX_HTML_BYTES);
+  const bodyText = new TextDecoder('utf-8', { fatal: false }).decode(bodyBytes);
 
   if (contentType.includes('text/markdown') || contentType.includes('text/plain')) {
     return {
@@ -335,19 +493,26 @@ export async function localizeMarkdownAssets(
     idx += 1;
     try {
       const referer = inferReferer(imgUrl, sourceUrl);
-      const res = await fetch(imgUrl, {
+      const { res } = await safeFetch(imgUrl, {
         headers: {
           'User-Agent': DEFAULT_UA,
           ...(referer ? { Referer: referer } : {}),
         },
-        signal: AbortSignal.timeout(12000),
+        timeoutMs: 12000,
+        maxRedirects: 4,
       });
-      if (!res.ok) continue;
-      const contentType = res.headers.get('content-type') || 'image/jpeg';
-      if (!contentType.startsWith('image/')) continue;
+      if (!res.ok) {
+        void res.body?.cancel();
+        continue;
+      }
+      const contentType = (res.headers.get('content-type') || 'image/jpeg').toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        void res.body?.cancel();
+        continue;
+      }
 
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.byteLength === 0 || bytes.byteLength > 8 * 1024 * 1024) continue;
+      const bytes = await readResponseBytesWithLimit(res, MAX_IMAGE_BYTES);
+      if (bytes.byteLength === 0) continue;
 
       const ext = extFromContentType(contentType, imgUrl);
       const filename = `img_${String(idx).padStart(2, '0')}${ext}`;

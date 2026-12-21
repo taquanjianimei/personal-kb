@@ -1,5 +1,5 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -7,6 +7,7 @@ import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import {
   DEFAULT_CATEGORIES,
+  isSafeHttpUrl,
   type DocStatus,
   type DocumentDetail,
   type ModelTaskRole,
@@ -41,12 +42,14 @@ import {
   enqueueFileJob,
   enqueueTextJob,
   enqueueUrlJob,
+  recoverInterruptedJobs,
   reindexVaultFromDisk,
   reprocessDocumentWithAI,
   retryJob,
   subscribeEvents,
+  waitForActiveJobs,
 } from './pipeline';
-import { defaultBaseUrlForType, fetchProviderModels } from './providers';
+import { defaultBaseUrlForType, fetchProviderModels, testProviderConnection } from './providers';
 import {
   deleteVaultDocument,
   listDocAssets,
@@ -60,6 +63,9 @@ export const app = new Hono();
 
 const SESSION_COOKIE = 'kb_session';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const AUTH_RATE_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_MAX_FAILURES = 10;
+const authFailureStore = new Map<string, number[]>();
 const ASSETS_ROOT_PREFIX = PATHS.VAULT_ASSETS_DIR.endsWith(sep)
   ? PATHS.VAULT_ASSETS_DIR
   : PATHS.VAULT_ASSETS_DIR + sep;
@@ -71,11 +77,58 @@ function digestToken(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
 }
 
+function deriveSessionCookieValue(apiToken: string): string {
+  return createHmac('sha256', apiToken).update('personal-kb:session:v1').digest('hex');
+}
+
 function safeEqualToken(provided: string): boolean {
   const expected = CONFIG.KB_API_TOKEN;
   if (!expected) return true;
   if (!provided) return false;
   return timingSafeEqual(digestToken(provided), digestToken(expected));
+}
+
+function safeEqualSessionCookie(provided: string): boolean {
+  const expected = CONFIG.KB_API_TOKEN;
+  if (!expected) return true;
+  if (!provided) return false;
+  const derived = deriveSessionCookieValue(expected);
+  return timingSafeEqual(digestToken(provided), digestToken(derived));
+}
+
+function getClientKey(c: Context): string {
+  const xff = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  const realIp = c.req.header('x-real-ip')?.trim();
+  return xff || realIp || 'local';
+}
+
+function checkAuthRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const recent = (authFailureStore.get(key) ?? []).filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+  if (recent.length === 0) {
+    authFailureStore.delete(key);
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  authFailureStore.set(key, recent);
+  if (recent.length >= AUTH_MAX_FAILURES) {
+    const oldest = recent[0]!;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((AUTH_RATE_WINDOW_MS - (now - oldest)) / 1000)),
+    };
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function recordAuthFailure(key: string) {
+  const now = Date.now();
+  const recent = (authFailureStore.get(key) ?? []).filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+  recent.push(now);
+  authFailureStore.set(key, recent);
+}
+
+function clearAuthFailures(key: string) {
+  authFailureStore.delete(key);
 }
 
 function extractBearerToken(c: Context): string {
@@ -94,19 +147,36 @@ function isHttpsRequest(c: Context): boolean {
 }
 
 function isSameOriginRequest(c: Context): boolean {
+  const requestHost = (
+    c.req.header('x-forwarded-host')?.split(',')[0].trim() ||
+    c.req.header('host') ||
+    (() => {
+      try {
+        return new URL(c.req.url).host;
+      } catch {
+        return '';
+      }
+    })()
+  ).toLowerCase();
+  if (!requestHost) return false;
+
   const origin = c.req.header('Origin');
-  if (!origin) return true;
-  try {
-    const originHost = new URL(origin).host.toLowerCase();
-    const requestHost = (
-      c.req.header('x-forwarded-host')?.split(',')[0].trim() ||
-      c.req.header('host') ||
-      new URL(c.req.url).host
-    ).toLowerCase();
-    return originHost === requestHost;
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      return new URL(origin).host.toLowerCase() === requestHost;
+    } catch {
+      return false;
+    }
   }
+  const referer = c.req.header('Referer');
+  if (referer) {
+    try {
+      return new URL(referer).host.toLowerCase() === requestHost;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 // Baseline security headers
@@ -131,6 +201,12 @@ app.post('/api/auth/session', async (c) => {
   if (!CONFIG.KB_API_TOKEN) {
     return c.json({ ok: true, auth_required: false });
   }
+  const clientKey = getClientKey(c);
+  const rate = checkAuthRateLimit(clientKey);
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSec));
+    return c.json({ error: `尝试次数过多，请 ${rate.retryAfterSec} 秒后重试` }, 429);
+  }
   let token = extractBearerToken(c);
   if (!token) {
     try {
@@ -141,9 +217,11 @@ app.post('/api/auth/session', async (c) => {
     }
   }
   if (!safeEqualToken(token)) {
+    recordAuthFailure(clientKey);
     return c.json({ error: 'Unauthorized: invalid API token' }, 401);
   }
-  setCookie(c, SESSION_COOKIE, CONFIG.KB_API_TOKEN, {
+  clearAuthFailures(clientKey);
+  setCookie(c, SESSION_COOKIE, deriveSessionCookieValue(CONFIG.KB_API_TOKEN), {
     httpOnly: true,
     sameSite: 'Lax',
     path: '/',
@@ -154,7 +232,12 @@ app.post('/api/auth/session', async (c) => {
 });
 
 app.delete('/api/auth/session', (c) => {
-  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  deleteCookie(c, SESSION_COOKIE, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isHttpsRequest(c),
+  });
   return c.json({ ok: true });
 });
 
@@ -170,7 +253,7 @@ app.use('/api/*', async (c, next) => {
     return next();
   }
   const cookieToken = getCookie(c, SESSION_COOKIE) || '';
-  if (!safeEqualToken(cookieToken)) {
+  if (!safeEqualSessionCookie(cookieToken)) {
     return c.json({ error: 'Unauthorized: invalid or missing API token' }, 401);
   }
   if (!SAFE_METHODS.has(c.req.method) && !isSameOriginRequest(c)) {
@@ -241,8 +324,13 @@ app.patch('/api/documents/:id', async (c) => {
   const existing = getDocumentById(id);
   if (!existing) return c.json({ error: '文档不存在' }, 404);
   const body = await c.req.json();
+  const vault = readVaultDocument(existing.file_path);
+  const nextBodyMarkdown =
+    typeof body.body_markdown === 'string' ? body.body_markdown : vault?.parsed?.body_markdown;
+  const personalNotes = vault?.parsed?.personal_notes ?? '';
+
   const updated = updateDocumentMeta(id, {
-    title: typeof body.title === 'string' ? body.title.trim() : undefined,
+    title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined,
     status: ['inbox', 'reading', 'archived'].includes(body.status)
       ? (body.status as DocStatus)
       : undefined,
@@ -250,10 +338,11 @@ app.patch('/api/documents/:id', async (c) => {
     summary: typeof body.summary === 'string' ? body.summary.trim() : undefined,
     key_points: Array.isArray(body.key_points) ? body.key_points.map(String) : undefined,
     tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+    bodyForFts:
+      nextBodyMarkdown !== undefined ? `${personalNotes}\n${nextBodyMarkdown}` : undefined,
   });
 
   if (updated) {
-    const vault = readVaultDocument(updated.file_path);
     if (vault?.parsed) {
       writeVaultDocument(updated.file_path, {
         ...vault.parsed,
@@ -263,6 +352,7 @@ app.patch('/api/documents/:id', async (c) => {
         summary: updated.summary,
         key_points: updated.key_points,
         tags: updated.tags,
+        body_markdown: nextBodyMarkdown ?? vault.parsed.body_markdown,
         updated_at: updated.updated_at,
       });
     }
@@ -323,6 +413,7 @@ app.delete('/api/documents/:id', (c) => {
   if (!existing) return c.json({ error: '文档不存在' }, 404);
   deleteVaultDocument(existing.file_path, existing.id);
   deleteDocumentRecord(existing.id);
+  broadcastEvent({ type: 'document_deleted', doc_id: existing.id });
   return c.json({ ok: true, id });
 });
 
@@ -360,6 +451,9 @@ app.post('/api/ingest/clip', async (c) => {
   const body = await c.req.json();
   const url = String(body.url ?? '').trim();
   if (!url) return c.json({ error: '缺少页面 URL' }, 400);
+  if (!isSafeHttpUrl(url)) {
+    return c.json({ error: '页面 URL 必须以 http:// 或 https:// 开头' }, 400);
+  }
   const job = enqueueClipJob({
     url,
     title: body.title ? String(body.title) : undefined,
@@ -382,6 +476,12 @@ app.post('/api/ingest/file', async (c) => {
   if (!file || !(file instanceof File)) {
     return c.json({ error: '请上传文件字段 file' }, 400);
   }
+  if (file.size > CONFIG.MAX_UPLOAD_BYTES) {
+    return c.json(
+      { error: `文件体积超过上限 (${Math.round(CONFIG.MAX_UPLOAD_BYTES / 1024 / 1024)}MB)` },
+      413
+    );
+  }
   const tagsRaw = String(form.get('tags') ?? '').trim();
   const tags = tagsRaw
     ? tagsRaw
@@ -391,6 +491,12 @@ app.post('/api/ingest/file', async (c) => {
     : undefined;
   const category = String(form.get('category') ?? '').trim() || undefined;
   const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.byteLength > CONFIG.MAX_UPLOAD_BYTES) {
+    return c.json(
+      { error: `文件体积超过上限 (${Math.round(CONFIG.MAX_UPLOAD_BYTES / 1024 / 1024)}MB)` },
+      413
+    );
+  }
   const job = enqueueFileJob({
     filename: file.name,
     mimeType: file.type || 'application/octet-stream',
@@ -506,11 +612,15 @@ app.post('/api/providers', async (c) => {
     return c.json({ error: '不支持的 Provider 类型' }, 400);
   }
   const id = String(body.id || `prov_${randomUUID().replace(/-/g, '').slice(0, 8)}`);
+  const baseUrl = String(body.base_url || defaultBaseUrlForType(type)).trim();
+  if (!isSafeHttpUrl(baseUrl)) {
+    return c.json({ error: 'Base URL 必须为有效的 http:// 或 https:// 地址' }, 400);
+  }
   const saved = upsertProvider({
     id,
     name: String(body.name || type).trim(),
     type,
-    base_url: String(body.base_url || defaultBaseUrlForType(type)).trim(),
+    base_url: baseUrl,
     api_key: typeof body.api_key === 'string' ? body.api_key.trim() : undefined,
     enabled: body.enabled !== undefined ? Boolean(body.enabled) : true,
     default_model: body.default_model ? String(body.default_model).trim() : null,
@@ -539,6 +649,23 @@ app.post('/api/providers/:id/models', async (c) => {
       models_cache: ids,
     });
     return c.json({ models, provider: toPublicProvider(updated) });
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+app.post('/api/providers/:id/test', async (c) => {
+  const provider = getProviderById(c.req.param('id'));
+  if (!provider) return c.json({ error: 'Provider 不存在' }, 404);
+  let body: any = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    body = {};
+  }
+  try {
+    const result = await testProviderConnection(provider, body.model ? String(body.model) : undefined);
+    return c.json(result);
   } catch (err: any) {
     return c.json({ error: String(err?.message ?? err) }, 400);
   }
@@ -583,9 +710,11 @@ const MIME_BY_EXT: Record<string, string> = {
 app.get('/api/assets/:docId/:filename', (c) => {
   const docId = c.req.param('docId').replace(/[^a-zA-Z0-9_-]/g, '');
   const filename = c.req.param('filename').replace(/[/\\]/g, '');
-  if (!docId || !filename) return c.text('Not Found', 404);
+  if (!docId || !filename || filename === '.' || filename === '..' || filename.includes('..')) {
+    return c.text('Not Found', 404);
+  }
   const full = resolve(PATHS.VAULT_ASSETS_DIR, docId, filename);
-  if (!full.startsWith(ASSETS_ROOT_PREFIX) || !existsSync(full)) {
+  if (!full.startsWith(ASSETS_ROOT_PREFIX) || !existsSync(full) || !statSync(full).isFile()) {
     return c.text('Not Found', 404);
   }
   const bytes = readFileSync(full);
@@ -606,6 +735,13 @@ app.get('/api/assets/:docId/:filename', (c) => {
 // --- Built-in MCP Server ---
 
 app.post('/mcp', (c) => handleMcpRequest(c));
+app.all('/mcp', (c) => {
+  c.header('Allow', 'POST');
+  return c.json({ error: 'Method Not Allowed: MCP endpoint accepts POST JSON-RPC requests' }, 405);
+});
+
+// Ensure unknown /api/* endpoints return 404 JSON instead of falling through to SPA index.html
+app.all('/api/*', (c) => c.json({ error: 'API 端点不存在' }, 404));
 
 // --- Static Web UI / PWA Hosting ---
 
@@ -618,7 +754,7 @@ app.get('*', (c) => {
   }
   const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
   const candidate = resolve(CONFIG.WEB_DIST_DIR, reqPath.replace(/^\/+/, ''));
-  if (candidate.startsWith(WEB_DIST_PREFIX) && existsSync(candidate)) {
+  if (candidate.startsWith(WEB_DIST_PREFIX) && existsSync(candidate) && statSync(candidate).isFile()) {
     const ext = extname(candidate).toLowerCase();
     if (ext) {
       return new Response(readFileSync(candidate), {
@@ -642,19 +778,33 @@ app.get('*', (c) => {
 });
 
 if (import.meta.main) {
+  const recovered = recoverInterruptedJobs();
+  if (recovered.resumed > 0 || recovered.markedFailed > 0) {
+    console.log(
+      `[personal-kb] Recovered jobs on startup: resumed=${recovered.resumed}, markedFailed=${recovered.markedFailed}`
+    );
+  }
+  if (CONFIG.KB_API_TOKEN === 'change-me-to-a-strong-random-token') {
+    console.warn('[personal-kb] WARNING: KB_API_TOKEN is still using the example placeholder! Please replace it.');
+  }
+
   const server = Bun.serve({
     port: CONFIG.PORT,
     hostname: CONFIG.HOST,
     fetch: app.fetch,
-    idleTimeout: 120,
+    idleTimeout: 180,
   });
   console.log(`[personal-kb] Server listening on ${server.hostname}:${server.port}`);
   console.log(`[personal-kb] Vault directory: ${PATHS.VAULT_DIR}`);
   console.log(`[personal-kb] SQLite database: ${PATHS.DB_PATH}`);
 
-  const shutdown = (signal: string) => {
-    console.log(`[personal-kb] Received ${signal}, shutting down...`);
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[personal-kb] Received ${signal}, draining active jobs before shutdown...`);
     server.stop();
+    await waitForActiveJobs(10000);
     try {
       db.close(false);
     } catch {
@@ -662,6 +812,6 @@ if (import.meta.main) {
     }
     process.exit(0);
   };
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
 }

@@ -170,7 +170,27 @@ export function getDocumentTags(docId: string): string[] {
   return rows.map((r) => r.name);
 }
 
-export function hydrateDocument(row: any): DocumentRecord {
+function getTagsMapForDocs(docIds: string[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  if (docIds.length === 0) return map;
+  const placeholders = docIds.map(() => '?').join(', ');
+  const rows = db
+    .query<{ doc_id: string; name: string }, string[]>(
+      `SELECT dt.doc_id, t.name FROM document_tags dt
+       INNER JOIN tags t ON t.id = dt.tag_id
+       WHERE dt.doc_id IN (${placeholders})
+       ORDER BY t.name ASC`
+    )
+    .all(...docIds);
+  for (const r of rows) {
+    const list = map.get(r.doc_id) ?? [];
+    list.push(r.name);
+    map.set(r.doc_id, list);
+  }
+  return map;
+}
+
+export function hydrateDocument(row: any, preloadedTags?: string[]): DocumentRecord {
   return {
     id: row.id,
     title: row.title,
@@ -186,7 +206,7 @@ export function hydrateDocument(row: any): DocumentRecord {
     author: row.author ?? null,
     published_at: row.published_at ?? null,
     summary_model: row.summary_model ?? null,
-    tags: getDocumentTags(row.id),
+    tags: preloadedTags ?? getDocumentTags(row.id),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -236,13 +256,14 @@ export function upsertDocument(doc: Omit<DocumentRecord, 'tags'> & { tags: strin
 
     setDocumentTagsInternal(doc.id, doc.tags);
 
+    const resolvedTags = getDocumentTags(doc.id);
     db.prepare('DELETE FROM documents_fts WHERE doc_id = ?').run(doc.id);
     db.prepare(
       'INSERT INTO documents_fts (doc_id, title_seg, summary_seg, body_seg) VALUES (?, ?, ?, ?)'
     ).run(
       doc.id,
       segmentForFts(doc.title),
-      segmentForFts([doc.summary, ...(doc.key_points ?? [])].join(' ')),
+      segmentForFts([doc.summary, ...(doc.key_points ?? []), ...resolvedTags, doc.author ?? ''].join(' ')),
       segmentForFts(doc.bodyForFts)
     );
   });
@@ -326,11 +347,59 @@ export interface ListDocumentsQuery {
 }
 
 export function listDocuments(params: ListDocumentsQuery): { items: DocumentRecord[]; total: number } {
-  const where: string[] = [];
-  const binds: any[] = [];
-  let joinClause = '';
+  const baseWhere: string[] = [];
+  const baseBinds: any[] = [];
+
+  if (params.status && params.status !== 'all') {
+    baseWhere.push('d.status = ?');
+    baseBinds.push(params.status);
+  }
+  if (params.category && params.category !== 'all') {
+    baseWhere.push('d.category = ?');
+    baseBinds.push(params.category);
+  }
+  if (params.platform && params.platform !== 'all') {
+    baseWhere.push('d.platform = ?');
+    baseBinds.push(params.platform);
+  }
+  if (params.tag) {
+    baseWhere.push(
+      'EXISTS (SELECT 1 FROM document_tags dt_f INNER JOIN tags t_f ON t_f.id = dt_f.tag_id WHERE dt_f.doc_id = d.id AND t_f.name = ?)'
+    );
+    baseBinds.push(params.tag);
+  }
+
+  const rawLimit = Number(params.limit);
+  const rawOffset = Number(params.offset);
+  const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50, 1), 200);
+  const offset = Math.max(Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0, 0);
 
   const trimmedQ = params.q?.trim();
+  const runFtsQuery = (ftsExpr: string) => {
+    const ftsJoin = `INNER JOIN (SELECT doc_id, bm25(documents_fts, 0.0, 10.0, 5.0, 1.0) AS rank_score FROM documents_fts WHERE documents_fts MATCH ?) fts ON fts.doc_id = d.id`;
+    const whereSql = baseWhere.length > 0 ? `WHERE ${baseWhere.join(' AND ')}` : '';
+    const binds = [ftsExpr, ...baseBinds];
+    const countRow = db
+      .query<{ total: number }, any[]>(
+        `SELECT COUNT(*) as total FROM documents d ${ftsJoin} ${whereSql}`
+      )
+      .get(...binds);
+    const total = countRow?.total ?? 0;
+    if (total === 0) return { rows: [] as any[], total: 0 };
+    const rows = db
+      .query<any, any[]>(
+        `SELECT d.*
+         FROM documents d ${ftsJoin} ${whereSql}
+         ORDER BY fts.rank_score ASC, d.updated_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...binds, limit, offset);
+    return { rows, total };
+  };
+
+  let rows: any[] = [];
+  let total = 0;
+
   if (trimmedQ) {
     const seg = segmentForFts(trimmedQ);
     const terms = seg
@@ -338,56 +407,62 @@ export function listDocuments(params: ListDocumentsQuery): { items: DocumentReco
       .filter(Boolean)
       .map((t) => `"${t.replace(/"/g, '')}"*`);
     if (terms.length > 0) {
-      joinClause += ' INNER JOIN documents_fts fts ON fts.doc_id = d.id';
-      where.push('documents_fts MATCH ?');
-      binds.push(terms.join(' OR '));
+      // Prefer strict AND matching first for precision, fallback to OR when multi-term AND has 0 hits
+      const andRes = runFtsQuery(terms.join(' AND '));
+      if (andRes.total > 0 || terms.length === 1) {
+        rows = andRes.rows;
+        total = andRes.total;
+      } else {
+        const orRes = runFtsQuery(terms.join(' OR '));
+        rows = orRes.rows;
+        total = orRes.total;
+      }
     } else {
-      where.push('(d.title LIKE ? OR d.summary LIKE ?)');
-      binds.push(`%${trimmedQ}%`, `%${trimmedQ}%`);
+      const whereSql = `WHERE ${[...baseWhere, '(d.title LIKE ? OR d.summary LIKE ?)'].join(' AND ')}`;
+      const binds = [...baseBinds, `%${trimmedQ}%`, `%${trimmedQ}%`];
+      total =
+        db
+          .query<{ total: number }, any[]>(
+            `SELECT COUNT(*) as total FROM documents d ${whereSql}`
+          )
+          .get(...binds)?.total ?? 0;
+      rows = db
+        .query<any, any[]>(
+          `SELECT d.* FROM documents d ${whereSql}
+           ORDER BY d.updated_at DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...binds, limit, offset);
     }
+  } else {
+    const whereSql = baseWhere.length > 0 ? `WHERE ${baseWhere.join(' AND ')}` : '';
+    total =
+      db
+        .query<{ total: number }, any[]>(
+          `SELECT COUNT(*) as total FROM documents d ${whereSql}`
+        )
+        .get(...baseBinds)?.total ?? 0;
+    rows = db
+      .query<any, any[]>(
+        `SELECT d.* FROM documents d ${whereSql}
+         ORDER BY d.updated_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...baseBinds, limit, offset);
   }
 
-  if (params.status && params.status !== 'all') {
-    where.push('d.status = ?');
-    binds.push(params.status);
-  }
-  if (params.category && params.category !== 'all') {
-    where.push('d.category = ?');
-    binds.push(params.category);
-  }
-  if (params.platform && params.platform !== 'all') {
-    where.push('d.platform = ?');
-    binds.push(params.platform);
-  }
-  if (params.tag) {
-    joinClause +=
-      ' INNER JOIN document_tags dt_filter ON dt_filter.doc_id = d.id INNER JOIN tags t_filter ON t_filter.id = dt_filter.tag_id';
-    where.push('t_filter.name = ?');
-    binds.push(params.tag);
-  }
-
-  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-  const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
-  const offset = Math.max(params.offset ?? 0, 0);
-
-  const countRow = db
-    .query<{ total: number }, any[]>(
-      `SELECT COUNT(DISTINCT d.id) as total FROM documents d ${joinClause} ${whereSql}`
-    )
-    .get(...binds);
-
-  const rows = db
-    .query<any, any[]>(
-      `SELECT DISTINCT d.* FROM documents d ${joinClause} ${whereSql}
-       ORDER BY d.updated_at DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...binds, limit, offset);
-
+  const tagsMap = getTagsMapForDocs(rows.map((r) => r.id));
   return {
-    items: rows.map(hydrateDocument),
-    total: countRow?.total ?? 0,
+    items: rows.map((r) => hydrateDocument(r, tagsMap.get(r.id) ?? [])),
+    total,
   };
+}
+
+export function listAllDocumentIds(): string[] {
+  return db
+    .query<{ id: string }, []>('SELECT id FROM documents')
+    .all()
+    .map((r) => r.id);
 }
 
 export function deleteDocumentRecord(id: string) {
@@ -403,10 +478,17 @@ export function updateDocumentMeta(
   id: string,
   patch: Partial<Pick<DocumentRecord, 'title' | 'status' | 'category' | 'summary' | 'key_points'>> & {
     tags?: string[];
+    bodyForFts?: string;
   }
 ): DocumentRecord | null {
   const existing = getDocumentById(id);
   if (!existing) return null;
+
+  const nextTitle = patch.title ?? existing.title;
+  const nextStatus = patch.status ?? existing.status;
+  const nextCategory = patch.category ?? existing.category;
+  const nextSummary = patch.summary ?? existing.summary;
+  const nextKeyPoints = patch.key_points ?? existing.key_points;
 
   const now = new Date().toISOString();
   const tx = db.transaction(() => {
@@ -420,17 +502,33 @@ export function updateDocumentMeta(
         updated_at = ?
        WHERE id = ?`
     ).run(
-      patch.title ?? existing.title,
-      patch.status ?? existing.status,
-      patch.category ?? existing.category,
-      patch.summary ?? existing.summary,
-      JSON.stringify(patch.key_points ?? existing.key_points),
+      nextTitle,
+      nextStatus,
+      nextCategory,
+      nextSummary,
+      JSON.stringify(nextKeyPoints),
       now,
       id
     );
     if (patch.tags) {
       setDocumentTagsInternal(id, patch.tags);
     }
+
+    const existingFts = db
+      .query<{ body_seg: string }, [string]>('SELECT body_seg FROM documents_fts WHERE doc_id = ?')
+      .get(id);
+    const bodySeg =
+      patch.bodyForFts !== undefined ? segmentForFts(patch.bodyForFts) : (existingFts?.body_seg ?? '');
+    const resolvedTags = getDocumentTags(id);
+    db.prepare('DELETE FROM documents_fts WHERE doc_id = ?').run(id);
+    db.prepare(
+      'INSERT INTO documents_fts (doc_id, title_seg, summary_seg, body_seg) VALUES (?, ?, ?, ?)'
+    ).run(
+      id,
+      segmentForFts(nextTitle),
+      segmentForFts([nextSummary, ...nextKeyPoints, ...resolvedTags, existing.author ?? ''].join(' ')),
+      bodySeg
+    );
   });
   tx();
   return getDocumentById(id);
@@ -580,15 +678,43 @@ export function getJobRow(id: string): any | null {
 }
 
 export function getJobById(id: string): JobRecord | null {
-  const row = getJobRow(id);
+  const row = db
+    .query<any, [string]>(
+      `SELECT id, doc_id, input_type, input_preview, stage, retry_count,
+              error_stage, error_message, stage_logs, created_at, updated_at
+       FROM jobs WHERE id = ?`
+    )
+    .get(id);
   return row ? hydrateJob(row) : null;
 }
 
 export function listJobs(limit = 40): JobRecord[] {
+  const rawLimit = Number(limit);
+  const safeLimit = Math.min(Math.max(Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 40, 1), 200);
   const rows = db
-    .query<any, [number]>('SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?')
-    .all(limit);
+    .query<any, [number]>(
+      `SELECT id, doc_id, input_type, input_preview, stage, retry_count,
+              error_stage, error_message, stage_logs, created_at, updated_at
+       FROM jobs ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(safeLimit);
   return rows.map(hydrateJob);
+}
+
+export function listIncompleteJobs(): JobRecord[] {
+  const rows = db
+    .query<any, []>(
+      `SELECT id, doc_id, input_type, input_preview, stage, retry_count,
+              error_stage, error_message, stage_logs, created_at, updated_at
+       FROM jobs WHERE stage NOT IN ('READY', 'FAILED')
+       ORDER BY created_at ASC`
+    )
+    .all();
+  return rows.map(hydrateJob);
+}
+
+export function compactJobPayload(id: string, compactPayload: unknown) {
+  db.prepare('UPDATE jobs SET input_payload = ? WHERE id = ?').run(JSON.stringify(compactPayload), id);
 }
 
 export function updateJobStage(
