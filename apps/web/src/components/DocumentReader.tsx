@@ -33,6 +33,7 @@ import { api } from '../api';
 
 interface DocumentReaderProps {
   docId: string | null;
+  syncVersion?: number;
   onBackMobile: () => void;
   onChanged: () => void;
   onDeleted: () => void;
@@ -63,6 +64,7 @@ function copyTextFallback(text: string): Promise<void> {
 
 export const DocumentReader: React.FC<DocumentReaderProps> = ({
   docId,
+  syncVersion = 0,
   onBackMobile,
   onChanged,
   onDeleted,
@@ -92,13 +94,15 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
   const draftNotesRef = useRef<Map<string, string>>(new Map());
   const activeDocIdRef = useRef<string | null>(null);
 
-  const load = async (id: string) => {
+  const load = async (id: string, opts?: { silent?: boolean }) => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setError(null);
-    setEditingTitle(false);
-    setEditingBody(false);
-    setReprocessMenuOpen(false);
+    if (!opts?.silent) {
+      setLoading(true);
+      setError(null);
+      setEditingTitle(false);
+      setEditingBody(false);
+      setReprocessMenuOpen(false);
+    }
     try {
       const detail = await api.getDocument(id);
       if (seq !== loadSeqRef.current) return;
@@ -108,23 +112,29 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
       activeDocIdRef.current = id;
     } catch (err: any) {
       if (seq !== loadSeqRef.current) return;
-      setError(err?.message || '加载文档失败');
+      if (!opts?.silent) {
+        setError(err?.message || '加载文档失败');
+      }
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (seq === loadSeqRef.current && !opts?.silent) {
         setLoading(false);
       }
     }
   };
 
+  const prevDocIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (docId) {
-      void load(docId);
+      const isSameDocRefresh = prevDocIdRef.current === docId;
+      prevDocIdRef.current = docId;
+      void load(docId, { silent: isSameDocRefresh });
     } else {
+      prevDocIdRef.current = null;
       loadSeqRef.current += 1;
       activeDocIdRef.current = null;
       setDoc(null);
     }
-  }, [docId]);
+  }, [docId, syncVersion]);
 
   const notesDirty = Boolean(doc && notes !== (doc.personal_notes || ''));
 

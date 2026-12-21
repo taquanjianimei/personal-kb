@@ -46,6 +46,7 @@ export function App() {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [docSyncVersion, setDocSyncVersion] = useState(0);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -69,6 +70,7 @@ export function App() {
 
   const PAGE_SIZE = 40;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedDocIdRef = useRef<string | null>(null);
   const refreshMetaRef = useRef<() => Promise<void>>(async () => {});
   const refreshDocumentsRef = useRef<() => Promise<void>>(async () => {});
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -259,6 +261,10 @@ export function App() {
   }, [authReady, authRequired, authVersion, refreshDocuments]);
 
   useEffect(() => {
+    selectedDocIdRef.current = selectedDocId;
+  }, [selectedDocId]);
+
+  useEffect(() => {
     refreshMetaRef.current = refreshMeta;
   }, [refreshMeta]);
 
@@ -287,7 +293,15 @@ export function App() {
         // ignore
       }
     });
-    es.addEventListener('document_updated', () => {
+    es.addEventListener('document_updated', (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data);
+        if (data?.doc?.id && data.doc.id === selectedDocIdRef.current) {
+          setDocSyncVersion((v) => v + 1);
+        }
+      } catch {
+        // ignore
+      }
       void refreshMetaRef.current();
       void refreshDocumentsRef.current();
     });
@@ -711,6 +725,7 @@ export function App() {
         <main className={`${selectedDocId ? 'flex' : 'hidden lg:flex'} flex-1 min-w-0 flex-col`}>
           <DocumentReader
             docId={selectedDocId}
+            syncVersion={docSyncVersion}
             onBackMobile={() => setSelectedDocId(null)}
             onChanged={() => {
               void refreshDocuments();
