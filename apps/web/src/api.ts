@@ -24,6 +24,14 @@ export function saveToken(token: string) {
   }
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getSavedToken();
   const headers = new Headers(init?.headers || {});
@@ -40,7 +48,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore
     }
-    throw new Error(msg);
+    throw new ApiError(res.status, msg);
   }
   return res.json() as Promise<T>;
 }
@@ -58,7 +66,16 @@ export interface StatsResponse {
 }
 
 export const api = {
-  health: () => req<{ ok: boolean; version: string; auth_required: boolean; vault_dir: string }>('/api/health'),
+  health: () => req<{ ok: boolean; version: string; auth_required: boolean; vault_dir?: string }>('/api/health'),
+  createSession: (token: string) =>
+    req<{ ok: boolean; auth_required: boolean }>('/api/auth/session', {
+      method: 'POST',
+      body: JSON.stringify({ token: token.trim() }),
+    }),
+  clearSession: () =>
+    req<{ ok: boolean }>('/api/auth/session', {
+      method: 'DELETE',
+    }),
   stats: () => req<StatsResponse>('/api/stats'),
 
   listDocuments: (params: {
@@ -177,7 +194,6 @@ export const api = {
 };
 
 export function createEventStream(): EventSource {
-  const token = getSavedToken();
-  const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
-  return new EventSource(url);
+  // Uses same-origin HttpOnly kb_session cookie when auth is enabled (never exposes token in URL)
+  return new EventSource('/api/events');
 }

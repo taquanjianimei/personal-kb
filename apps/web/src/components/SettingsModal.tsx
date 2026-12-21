@@ -647,9 +647,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         className="flex-1 rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 text-xs font-mono"
                       />
                       <button
-                        onClick={() => {
-                          saveToken(apiToken);
-                          flash('客户端 Token 已保存到本地浏览器');
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            const trimmed = apiToken.trim();
+                            if (trimmed) {
+                              await api.createSession(trimmed);
+                              saveToken(trimmed);
+                              flash('Token 验证成功，已建立安全会话');
+                            } else {
+                              await api.clearSession();
+                              saveToken('');
+                              flash('已清除本地 Token 与会话');
+                            }
+                            onUpdated();
+                          } catch (err: any) {
+                            setError(err?.message || 'Token 验证失败');
+                          }
                         }}
                         className="px-3.5 py-2 text-xs font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white"
                       >
@@ -666,7 +680,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         <strong>Android</strong>：在 Chrome 中打开本页面并点击「添加到主屏幕」，即可在知乎/小红书/X 的系统分享菜单中直接分享到 Personal KB。
                       </li>
                       <li>
-                        <strong>iOS 快捷指令</strong>：新建快捷指令，开启「在共享表单中显示」，添加操作「获取 URL 内容」，方法选 <code className="font-mono">POST</code>，JSON 字段 <code className="font-mono">{`{"input": 快捷指令输入}`}</code>，指向以下端点：
+                        <strong>iOS 快捷指令</strong>：新建快捷指令，开启「在共享表单中显示」，添加操作「获取 URL 内容」，方法选 <code className="font-mono">POST</code>，开启鉴权时添加请求头 <code className="font-mono">Authorization: Bearer &lt;KB_API_TOKEN&gt;</code>，JSON 字段 <code className="font-mono">{`{"input": 快捷指令输入}`}</code>，指向以下端点：
                       </li>
                     </ul>
                     <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 font-mono text-xs">

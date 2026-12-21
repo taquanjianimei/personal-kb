@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { detectPlatform, extractUrlFromShareText, normalizeUrl } from '@kb/shared';
@@ -9,6 +9,7 @@ process.env.KB_ROOT = tempRoot;
 
 // Dynamic imports after setting KB_ROOT so SQLite & Vault use the isolated temp dir
 const { app } = await import('./index');
+const { CONFIG, PATHS } = await import('./config');
 const { db } = await import('./db');
 
 afterAll(() => {
@@ -181,5 +182,110 @@ describe('Personal KB End-to-End Pipeline & API', () => {
     const callJson: any = await callRes.json();
     const payload = JSON.parse(callJson.result.content[0].text);
     expect(payload.total).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('Online Deployment Auth & Security Hardening', () => {
+  const originalToken = CONFIG.KB_API_TOKEN;
+  const testToken = 'super-secret-deploy-token-12345';
+
+  afterAll(() => {
+    CONFIG.KB_API_TOKEN = originalToken;
+  });
+
+  test('enforces KB_API_TOKEN on API/MCP, issues HttpOnly cookie for assets, and blocks query token & CSRF', async () => {
+    CONFIG.KB_API_TOKEN = testToken;
+
+    // 1. Health stays public and hides internal vault_dir
+    const healthRes = await app.request('/api/health');
+    expect(healthRes.status).toBe(200);
+    const healthJson: any = await healthRes.json();
+    expect(healthJson.auth_required).toBe(true);
+    expect(healthJson.vault_dir).toBeUndefined();
+
+    // 2. Unauthenticated API, MCP, and query-param ?token= are rejected
+    expect((await app.request('/api/stats')).status).toBe(401);
+    expect((await app.request(`/api/stats?token=${testToken}`)).status).toBe(401);
+    expect(
+      (
+        await app.request('/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+        })
+      ).status
+    ).toBe(401);
+
+    // 3. Invalid token login fails
+    const badLogin = await app.request('/api/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'wrong-token' }),
+    });
+    expect(badLogin.status).toBe(401);
+
+    // 4. Valid token login sets HttpOnly SameSite=Lax cookie (Secure when X-Forwarded-Proto=https)
+    const loginRes = await app.request('/api/auth/session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+      },
+      body: JSON.stringify({ token: testToken }),
+    });
+    expect(loginRes.status).toBe(200);
+    const setCookieHeader = loginRes.headers.get('set-cookie') || '';
+    expect(setCookieHeader).toContain('kb_session=');
+    expect(setCookieHeader).toContain('HttpOnly');
+    expect(setCookieHeader).toContain('SameSite=Lax');
+    expect(setCookieHeader).toContain('Secure');
+    const cookiePair = setCookieHeader.split(';')[0]!;
+
+    // 5. Cookie allows reading localized assets without ?token=, with private cache & nosniff
+    const sampleDocDir = join(PATHS.VAULT_ASSETS_DIR, 'doc_auth_test');
+    mkdirSync(sampleDocDir, { recursive: true });
+    writeFileSync(join(sampleDocDir, 'shot.png'), Buffer.from('fake-png'));
+    writeFileSync(join(sampleDocDir, 'evil.svg'), '<svg></svg>');
+
+    const imgRes = await app.request('/api/assets/doc_auth_test/shot.png', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get('cache-control')).toContain('private');
+    expect(imgRes.headers.get('x-content-type-options')).toBe('nosniff');
+
+    const svgRes = await app.request('/api/assets/doc_auth_test/evil.svg', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('content-security-policy')).toContain('sandbox');
+    expect(svgRes.headers.get('content-disposition')).toBe('attachment');
+
+    // 6. Unauthenticated asset request returns 401
+    expect((await app.request('/api/assets/doc_auth_test/shot.png')).status).toBe(401);
+
+    // 7. Cookie-auth mutating request with mismatched Origin is blocked (CSRF guard)
+    const csrfRes = await app.request('/api/ingest/text', {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        Host: 'kb.example.com',
+        Origin: 'https://evil.example.net',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ content: 'blocked' }),
+    });
+    expect(csrfRes.status).toBe(403);
+
+    // 8. Bearer token works on /mcp
+    const mcpRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${testToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize' }),
+    });
+    expect(mcpRes.status).toBe(200);
   });
 });

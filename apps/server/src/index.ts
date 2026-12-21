@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
-import { Hono } from 'hono';
+import { extname, join, resolve, sep } from 'node:path';
+import { Hono, type Context } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import {
@@ -14,6 +15,7 @@ import {
 import { CONFIG, ensureRuntimeDirs, PATHS } from './config';
 import {
   addTagAlias,
+  db,
   deleteDocumentRecord,
   deleteProvider,
   getDocumentById,
@@ -56,6 +58,65 @@ ensureRuntimeDirs();
 
 export const app = new Hono();
 
+const SESSION_COOKIE = 'kb_session';
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const ASSETS_ROOT_PREFIX = PATHS.VAULT_ASSETS_DIR.endsWith(sep)
+  ? PATHS.VAULT_ASSETS_DIR
+  : PATHS.VAULT_ASSETS_DIR + sep;
+const WEB_DIST_PREFIX = CONFIG.WEB_DIST_DIR.endsWith(sep)
+  ? CONFIG.WEB_DIST_DIR
+  : CONFIG.WEB_DIST_DIR + sep;
+
+function digestToken(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest();
+}
+
+function safeEqualToken(provided: string): boolean {
+  const expected = CONFIG.KB_API_TOKEN;
+  if (!expected) return true;
+  if (!provided) return false;
+  return timingSafeEqual(digestToken(provided), digestToken(expected));
+}
+
+function extractBearerToken(c: Context): string {
+  const authHeader = c.req.header('Authorization') || '';
+  return authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+}
+
+function isHttpsRequest(c: Context): boolean {
+  const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0].trim().toLowerCase();
+  if (forwardedProto) return forwardedProto === 'https';
+  try {
+    return new URL(c.req.url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isSameOriginRequest(c: Context): boolean {
+  const origin = c.req.header('Origin');
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const requestHost = (
+      c.req.header('x-forwarded-host')?.split(',')[0].trim() ||
+      c.req.header('host') ||
+      new URL(c.req.url).host
+    ).toLowerCase();
+    return originHost === requestHost;
+  } catch {
+    return false;
+  }
+}
+
+// Baseline security headers
+app.use('*', async (c, next) => {
+  await next();
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Referrer-Policy', 'same-origin');
+  c.header('X-Frame-Options', 'DENY');
+});
+
 app.use(
   '*',
   cors({
@@ -65,24 +126,62 @@ app.use(
   })
 );
 
-// Optional Bearer token protection for API & MCP when KB_API_TOKEN is set
+// Session login/logout endpoints for browser cookie auth (supports <img> assets & SSE without ?token=)
+app.post('/api/auth/session', async (c) => {
+  if (!CONFIG.KB_API_TOKEN) {
+    return c.json({ ok: true, auth_required: false });
+  }
+  let token = extractBearerToken(c);
+  if (!token) {
+    try {
+      const body = await c.req.json();
+      token = String(body?.token ?? '').trim();
+    } catch {
+      token = '';
+    }
+  }
+  if (!safeEqualToken(token)) {
+    return c.json({ error: 'Unauthorized: invalid API token' }, 401);
+  }
+  setCookie(c, SESSION_COOKIE, CONFIG.KB_API_TOKEN, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 30,
+    secure: isHttpsRequest(c),
+  });
+  return c.json({ ok: true, auth_required: true });
+});
+
+app.delete('/api/auth/session', (c) => {
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.json({ ok: true });
+});
+
+// Bearer token or HttpOnly session cookie protection for API & MCP when KB_API_TOKEN is set
 app.use('/api/*', async (c, next) => {
   if (!CONFIG.KB_API_TOKEN) return next();
-  if (c.req.path === '/api/health') return next();
-  const authHeader = c.req.header('Authorization') || '';
-  const queryToken = c.req.query('token') || '';
-  const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : queryToken;
-  if (provided !== CONFIG.KB_API_TOKEN) {
+  if (c.req.path === '/api/health' || c.req.path === '/api/auth/session') return next();
+  const bearer = extractBearerToken(c);
+  if (bearer) {
+    if (!safeEqualToken(bearer)) {
+      return c.json({ error: 'Unauthorized: invalid API token' }, 401);
+    }
+    return next();
+  }
+  const cookieToken = getCookie(c, SESSION_COOKIE) || '';
+  if (!safeEqualToken(cookieToken)) {
     return c.json({ error: 'Unauthorized: invalid or missing API token' }, 401);
+  }
+  if (!SAFE_METHODS.has(c.req.method) && !isSameOriginRequest(c)) {
+    return c.json({ error: 'Forbidden: cross-origin state-changing request' }, 403);
   }
   return next();
 });
 
 app.use('/mcp', async (c, next) => {
   if (!CONFIG.KB_API_TOKEN) return next();
-  const authHeader = c.req.header('Authorization') || '';
-  const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (provided !== CONFIG.KB_API_TOKEN) {
+  if (!safeEqualToken(extractBearerToken(c))) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
   return next();
@@ -90,14 +189,14 @@ app.use('/mcp', async (c, next) => {
 
 // --- Health & Stats ---
 
-app.get('/api/health', (c) =>
-  c.json({
+app.get('/api/health', (c) => {
+  const base = {
     ok: true,
     version: '0.1.0',
     auth_required: Boolean(CONFIG.KB_API_TOKEN),
-    vault_dir: PATHS.VAULT_DIR,
-  })
-);
+  };
+  return c.json(CONFIG.KB_API_TOKEN ? base : { ...base, vault_dir: PATHS.VAULT_DIR });
+});
 
 app.get('/api/stats', (c) =>
   c.json({
@@ -484,15 +583,24 @@ const MIME_BY_EXT: Record<string, string> = {
 app.get('/api/assets/:docId/:filename', (c) => {
   const docId = c.req.param('docId').replace(/[^a-zA-Z0-9_-]/g, '');
   const filename = c.req.param('filename').replace(/[/\\]/g, '');
+  if (!docId || !filename) return c.text('Not Found', 404);
   const full = resolve(PATHS.VAULT_ASSETS_DIR, docId, filename);
-  if (!full.startsWith(PATHS.VAULT_ASSETS_DIR) || !existsSync(full)) {
+  if (!full.startsWith(ASSETS_ROOT_PREFIX) || !existsSync(full)) {
     return c.text('Not Found', 404);
   }
   const bytes = readFileSync(full);
-  const ct = MIME_BY_EXT[extname(full).toLowerCase()] || 'application/octet-stream';
-  return new Response(bytes, {
-    headers: { 'Content-Type': ct, 'Cache-Control': 'public, max-age=86400' },
-  });
+  const ext = extname(full).toLowerCase();
+  const ct = MIME_BY_EXT[ext] || 'application/octet-stream';
+  const headers: Record<string, string> = {
+    'Content-Type': ct,
+    'Cache-Control': CONFIG.KB_API_TOKEN ? 'private, max-age=86400' : 'public, max-age=86400',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (ext === '.html' || ext === '.htm' || ext === '.svg') {
+    headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+    headers['Content-Disposition'] = 'attachment';
+  }
+  return new Response(bytes, { headers });
 });
 
 // --- Built-in MCP Server ---
@@ -510,18 +618,24 @@ app.get('*', (c) => {
   }
   const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
   const candidate = resolve(CONFIG.WEB_DIST_DIR, reqPath.replace(/^\/+/, ''));
-  if (candidate.startsWith(CONFIG.WEB_DIST_DIR) && existsSync(candidate)) {
+  if (candidate.startsWith(WEB_DIST_PREFIX) && existsSync(candidate)) {
     const ext = extname(candidate).toLowerCase();
     if (ext) {
       return new Response(readFileSync(candidate), {
-        headers: { 'Content-Type': MIME_BY_EXT[ext] || 'application/octet-stream' },
+        headers: {
+          'Content-Type': MIME_BY_EXT[ext] || 'application/octet-stream',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
   }
   const indexFile = join(CONFIG.WEB_DIST_DIR, 'index.html');
   if (existsSync(indexFile)) {
     return new Response(readFileSync(indexFile), {
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   }
   return c.text('Not Found', 404);
@@ -537,4 +651,17 @@ if (import.meta.main) {
   console.log(`[personal-kb] Server listening on ${server.hostname}:${server.port}`);
   console.log(`[personal-kb] Vault directory: ${PATHS.VAULT_DIR}`);
   console.log(`[personal-kb] SQLite database: ${PATHS.DB_PATH}`);
+
+  const shutdown = (signal: string) => {
+    console.log(`[personal-kb] Received ${signal}, shutting down...`);
+    server.stop();
+    try {
+      db.close(false);
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }

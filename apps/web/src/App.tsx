@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   FolderOpen,
   Inbox,
+  KeyRound,
   Layers,
   Loader2,
   Moon,
@@ -26,7 +27,7 @@ import {
   Tag,
   XCircle,
 } from 'lucide-react';
-import { api, createEventStream, type StatsResponse } from './api';
+import { api, ApiError, createEventStream, getSavedToken, saveToken, type StatsResponse } from './api';
 import { CaptureModal } from './components/CaptureModal';
 import { DocumentReader } from './components/DocumentReader';
 import { SettingsModal } from './components/SettingsModal';
@@ -57,6 +58,12 @@ export function App() {
   const [jobsPanelOpen, setJobsPanelOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState<'library' | 'jobs'>('library');
   const [loadingDocs, setLoadingDocs] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authTokenInput, setAuthTokenInput] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authVersion, setAuthVersion] = useState(0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -97,8 +104,10 @@ export function App() {
       setStats(s);
       setTags(t.items);
       setJobs(j.items);
-    } catch {
-      // ignore initial auth errors until user sets token
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthRequired(true);
+      }
     }
   }, []);
 
@@ -115,24 +124,96 @@ export function App() {
       });
       setDocs(res.items);
       setTotalDocs(res.total);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthRequired(true);
+      }
     } finally {
       setLoadingDocs(false);
     }
   }, [query, statusFilter, categoryFilter, platformFilter, tagFilter]);
 
+  // Bootstrap session cookie on initial load so <img> assets & SSE work when KB_API_TOKEN is enabled
   useEffect(() => {
-    void refreshMeta();
-  }, [refreshMeta]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const health = await api.health();
+        if (cancelled) return;
+        if (health.auth_required) {
+          const saved = getSavedToken();
+          if (saved) {
+            try {
+              await api.createSession(saved);
+              if (!cancelled) {
+                setAuthRequired(false);
+                setAuthVersion((v) => v + 1);
+              }
+            } catch {
+              saveToken('');
+              if (!cancelled) setAuthRequired(true);
+            }
+          } else {
+            // Check whether an existing HttpOnly session cookie is already valid
+            try {
+              await api.stats();
+              if (!cancelled) setAuthRequired(false);
+            } catch (err) {
+              if (!cancelled && err instanceof ApiError && err.status === 401) {
+                setAuthRequired(true);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore network errors during initial health check
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = authTokenInput.trim();
+    if (!token) {
+      setAuthError('请输入访问 Token');
+      return;
+    }
+    setAuthSubmitting(true);
+    setAuthError(null);
+    try {
+      await api.createSession(token);
+      saveToken(token);
+      setAuthTokenInput('');
+      setAuthRequired(false);
+      setAuthVersion((v) => v + 1);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Token 验证失败');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
 
   useEffect(() => {
+    if (!authReady || authRequired) return;
+    void refreshMeta();
+  }, [authReady, authRequired, authVersion, refreshMeta]);
+
+  useEffect(() => {
+    if (!authReady || authRequired) return;
     const timer = setTimeout(() => {
       void refreshDocuments();
     }, 150);
     return () => clearTimeout(timer);
-  }, [refreshDocuments]);
+  }, [authReady, authRequired, authVersion, refreshDocuments]);
 
   // Live SSE stream for async pipeline progress
   useEffect(() => {
+    if (!authReady || authRequired) return;
     const es = createEventStream();
     es.addEventListener('job_updated', (evt) => {
       try {
@@ -155,7 +236,7 @@ export function App() {
       void refreshDocuments();
     });
     return () => es.close();
-  }, [refreshDocuments, refreshMeta]);
+  }, [authReady, authRequired, authVersion, refreshDocuments, refreshMeta]);
 
   const activeJobsCount = jobs.filter((j) => j.stage !== 'READY' && j.stage !== 'FAILED').length;
 
@@ -600,10 +681,50 @@ export function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onUpdated={() => {
+          setAuthVersion((v) => v + 1);
           void refreshMeta();
           void refreshDocuments();
         }}
       />
+
+      {authRequired && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleUnlock}
+            className="w-full max-w-sm rounded-2xl border border-[var(--kb-border)] bg-[var(--kb-panel)] p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-blue-600/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold">访问验证</h2>
+                <p className="text-xs text-[var(--kb-muted)]">此实例已开启 KB_API_TOKEN 鉴权</p>
+              </div>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              value={authTokenInput}
+              onChange={(e) => setAuthTokenInput(e.target.value)}
+              placeholder="输入服务端 KB_API_TOKEN"
+              className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            />
+            {authError && (
+              <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
+                {authError}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium transition"
+            >
+              {authSubmitting ? '验证中...' : '解锁知识库'}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
