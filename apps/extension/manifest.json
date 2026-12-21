@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Personal KB Clipper",
+  "version": "0.1.0",
+  "description": "一键采集当前已登录网页正文与图片到 Personal KB 本地知识库（支持博客、知乎、X、小红书、微信文章等）",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "剪藏到 Personal KB"
+  }
+}

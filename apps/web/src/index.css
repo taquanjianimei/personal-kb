@@ -1,0 +1,139 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --kb-bg: #fafbfc;
+    --kb-panel: #ffffff;
+    --kb-subtle: #f3f5f8;
+    --kb-border: #e5e8ee;
+    --kb-text: #111827;
+    --kb-muted: #6b7280;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --kb-bg: #0c0e12;
+    --kb-panel: #12151c;
+    --kb-subtle: #191d26;
+    --kb-border: #242a36;
+    --kb-text: #eef1f6;
+    --kb-muted: #8b94a5;
+  }
+
+  body {
+    background-color: var(--kb-bg);
+    color: var(--kb-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+}
+
+/* Codex-inspired clean Markdown typography */
+.kb-markdown {
+  font-size: 0.95rem;
+  line-height: 1.78;
+  word-break: break-word;
+}
+
+.kb-markdown h1,
+.kb-markdown h2,
+.kb-markdown h3,
+.kb-markdown h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.5em;
+  margin-bottom: 0.6em;
+  line-height: 1.35;
+}
+
+.kb-markdown h1 { font-size: 1.45rem; }
+.kb-markdown h2 { font-size: 1.2rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--kb-border); }
+.kb-markdown h3 { font-size: 1.05rem; }
+
+.kb-markdown p { margin: 0.85em 0; }
+
+.kb-markdown ul,
+.kb-markdown ol {
+  margin: 0.8em 0;
+  padding-left: 1.5em;
+}
+.kb-markdown ul { list-style-type: disc; }
+.kb-markdown ol { list-style-type: decimal; }
+.kb-markdown li { margin: 0.3em 0; }
+
+.kb-markdown blockquote {
+  margin: 1em 0;
+  padding: 0.65rem 1rem;
+  border-left: 3px solid #3b82f6;
+  background-color: var(--kb-subtle);
+  border-radius: 0 0.5rem 0.5rem 0;
+  color: var(--kb-muted);
+}
+
+.kb-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  padding: 0.15em 0.4em;
+  border-radius: 0.3rem;
+  background-color: var(--kb-subtle);
+  border: 1px solid var(--kb-border);
+}
+
+.kb-markdown pre {
+  margin: 1em 0;
+  padding: 0.9rem 1rem;
+  border-radius: 0.6rem;
+  background-color: var(--kb-subtle);
+  border: 1px solid var(--kb-border);
+  overflow-x: auto;
+}
+
+.kb-markdown pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 0.84rem;
+}
+
+.kb-markdown a {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dark .kb-markdown a {
+  color: #60a5fa;
+}
+
+.kb-markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.6rem;
+  border: 1px solid var(--kb-border);
+  margin: 1rem 0;
+}
+
+.kb-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.88rem;
+}
+
+.kb-markdown th,
+.kb-markdown td {
+  border: 1px solid var(--kb-border);
+  padding: 0.5rem 0.7rem;
+  text-align: left;
+}
+
+.kb-markdown th {
+  background-color: var(--kb-subtle);
+  font-weight: 600;
+}
+
+.kb-markdown hr {
+  border: none;
+  border-top: 1px solid var(--kb-border);
+  margin: 1.5rem 0;
+}

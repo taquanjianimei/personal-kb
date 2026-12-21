@@ -1,0 +1,18 @@
+{
+  "name": "Personal KB — 个人 AI 知识库",
+  "short_name": "Personal KB",
+  "description": "多平台链接、文档采集与 AI 摘要标签知识库",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1115",
+  "theme_color": "#0f1115",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  }
+}

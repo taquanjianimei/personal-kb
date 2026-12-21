@@ -1,0 +1,540 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { streamSSE } from 'hono/streaming';
+import {
+  DEFAULT_CATEGORIES,
+  type DocStatus,
+  type DocumentDetail,
+  type ModelTaskRole,
+  type ProviderType,
+} from '@kb/shared';
+import { CONFIG, ensureRuntimeDirs, PATHS } from './config';
+import {
+  addTagAlias,
+  deleteDocumentRecord,
+  deleteProvider,
+  getDocumentById,
+  getJobById,
+  getProviderById,
+  getStats,
+  listDocuments,
+  listJobs,
+  listModelRoutes,
+  listProviders,
+  listTags,
+  mergeTags,
+  setModelRoute,
+  toPublicProvider,
+  updateDocumentMeta,
+  upsertDocument,
+  upsertProvider,
+} from './db';
+import { handleMcpRequest } from './mcp';
+import {
+  broadcastEvent,
+  enqueueClipJob,
+  enqueueFileJob,
+  enqueueTextJob,
+  enqueueUrlJob,
+  reindexVaultFromDisk,
+  reprocessDocumentWithAI,
+  retryJob,
+  subscribeEvents,
+} from './pipeline';
+import { defaultBaseUrlForType, fetchProviderModels } from './providers';
+import {
+  deleteVaultDocument,
+  listDocAssets,
+  readVaultDocument,
+  writeVaultDocument,
+} from './vault';
+
+ensureRuntimeDirs();
+
+export const app = new Hono();
+
+app.use(
+  '*',
+  cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+
+// Optional Bearer token protection for API & MCP when KB_API_TOKEN is set
+app.use('/api/*', async (c, next) => {
+  if (!CONFIG.KB_API_TOKEN) return next();
+  if (c.req.path === '/api/health') return next();
+  const authHeader = c.req.header('Authorization') || '';
+  const queryToken = c.req.query('token') || '';
+  const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : queryToken;
+  if (provided !== CONFIG.KB_API_TOKEN) {
+    return c.json({ error: 'Unauthorized: invalid or missing API token' }, 401);
+  }
+  return next();
+});
+
+app.use('/mcp', async (c, next) => {
+  if (!CONFIG.KB_API_TOKEN) return next();
+  const authHeader = c.req.header('Authorization') || '';
+  const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (provided !== CONFIG.KB_API_TOKEN) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  return next();
+});
+
+// --- Health & Stats ---
+
+app.get('/api/health', (c) =>
+  c.json({
+    ok: true,
+    version: '0.1.0',
+    auth_required: Boolean(CONFIG.KB_API_TOKEN),
+    vault_dir: PATHS.VAULT_DIR,
+  })
+);
+
+app.get('/api/stats', (c) =>
+  c.json({
+    ...getStats(),
+    default_categories: DEFAULT_CATEGORIES,
+  })
+);
+
+// --- Documents CRUD ---
+
+app.get('/api/documents', (c) => {
+  const res = listDocuments({
+    q: c.req.query('q'),
+    status: c.req.query('status'),
+    category: c.req.query('category'),
+    platform: c.req.query('platform'),
+    tag: c.req.query('tag'),
+    limit: c.req.query('limit') ? Number(c.req.query('limit')) : 50,
+    offset: c.req.query('offset') ? Number(c.req.query('offset')) : 0,
+  });
+  return c.json(res);
+});
+
+app.get('/api/documents/:id', (c) => {
+  const id = c.req.param('id');
+  const doc = getDocumentById(id);
+  if (!doc) return c.json({ error: '文档不存在' }, 404);
+  const vault = readVaultDocument(doc.file_path);
+  const assets = listDocAssets(doc.id);
+  const detail: DocumentDetail = {
+    ...doc,
+    raw_markdown: vault?.raw ?? '',
+    personal_notes: vault?.parsed?.personal_notes ?? '',
+    body_markdown: vault?.parsed?.body_markdown ?? '',
+    assets,
+  };
+  return c.json(detail);
+});
+
+app.patch('/api/documents/:id', async (c) => {
+  const id = c.req.param('id');
+  const existing = getDocumentById(id);
+  if (!existing) return c.json({ error: '文档不存在' }, 404);
+  const body = await c.req.json();
+  const updated = updateDocumentMeta(id, {
+    title: typeof body.title === 'string' ? body.title.trim() : undefined,
+    status: ['inbox', 'reading', 'archived'].includes(body.status)
+      ? (body.status as DocStatus)
+      : undefined,
+    category: typeof body.category === 'string' ? body.category.trim() : undefined,
+    summary: typeof body.summary === 'string' ? body.summary.trim() : undefined,
+    key_points: Array.isArray(body.key_points) ? body.key_points.map(String) : undefined,
+    tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+  });
+
+  if (updated) {
+    const vault = readVaultDocument(updated.file_path);
+    if (vault?.parsed) {
+      writeVaultDocument(updated.file_path, {
+        ...vault.parsed,
+        title: updated.title,
+        status: updated.status,
+        category: updated.category,
+        summary: updated.summary,
+        key_points: updated.key_points,
+        tags: updated.tags,
+        updated_at: updated.updated_at,
+      });
+    }
+    broadcastEvent({ type: 'document_updated', doc: updated });
+  }
+  return c.json(updated);
+});
+
+app.put('/api/documents/:id/notes', async (c) => {
+  const id = c.req.param('id');
+  const existing = getDocumentById(id);
+  if (!existing) return c.json({ error: '文档不存在' }, 404);
+  const body = await c.req.json();
+  const notes = String(body.personal_notes ?? '');
+  const vault = readVaultDocument(existing.file_path);
+  if (!vault?.parsed) return c.json({ error: '未找到 Vault 文件' }, 404);
+
+  const now = new Date().toISOString();
+  writeVaultDocument(existing.file_path, {
+    ...vault.parsed,
+    personal_notes: notes,
+    updated_at: now,
+  });
+
+  upsertDocument({
+    ...existing,
+    updated_at: now,
+    bodyForFts: `${notes}\n${vault.parsed.body_markdown}`,
+  });
+
+  const updated = getDocumentById(id)!;
+  broadcastEvent({ type: 'document_updated', doc: updated });
+  return c.json({ ok: true, personal_notes: notes, updated_at: now });
+});
+
+app.post('/api/documents/:id/reprocess', async (c) => {
+  const id = c.req.param('id');
+  let body: any = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    body = {};
+  }
+  try {
+    const updated = await reprocessDocumentWithAI(id, {
+      providerId: body.provider_id,
+      model: body.model,
+    });
+    return c.json(updated);
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+app.delete('/api/documents/:id', (c) => {
+  const id = c.req.param('id');
+  const existing = getDocumentById(id);
+  if (!existing) return c.json({ error: '文档不存在' }, 404);
+  deleteVaultDocument(existing.file_path, existing.id);
+  deleteDocumentRecord(existing.id);
+  return c.json({ ok: true, id });
+});
+
+// --- Ingestion Endpoints ---
+
+app.post('/api/ingest/url', async (c) => {
+  const body = await c.req.json();
+  const input = String(body.input ?? body.url ?? '').trim();
+  if (!input) return c.json({ error: '请提供链接或分享文案' }, 400);
+  const job = enqueueUrlJob({
+    input,
+    title: body.title ? String(body.title) : undefined,
+    tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+    category: body.category ? String(body.category) : undefined,
+    force: Boolean(body.force),
+  });
+  return c.json(job, 202);
+});
+
+app.post('/api/ingest/text', async (c) => {
+  const body = await c.req.json();
+  const content = String(body.content ?? '').trim();
+  if (!content) return c.json({ error: '文本内容不能为空' }, 400);
+  const job = enqueueTextJob({
+    title: body.title ? String(body.title) : undefined,
+    content,
+    platform: body.platform,
+    tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+    category: body.category ? String(body.category) : undefined,
+  });
+  return c.json(job, 202);
+});
+
+app.post('/api/ingest/clip', async (c) => {
+  const body = await c.req.json();
+  const url = String(body.url ?? '').trim();
+  if (!url) return c.json({ error: '缺少页面 URL' }, 400);
+  const job = enqueueClipJob({
+    url,
+    title: body.title ? String(body.title) : undefined,
+    author: body.author ? String(body.author) : undefined,
+    html: body.html ? String(body.html) : undefined,
+    markdown: body.markdown ? String(body.markdown) : undefined,
+    text: body.text ? String(body.text) : undefined,
+    images: Array.isArray(body.images) ? body.images.map(String) : undefined,
+    published_at: body.published_at ? String(body.published_at) : undefined,
+    tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+    category: body.category ? String(body.category) : undefined,
+    force: Boolean(body.force),
+  });
+  return c.json(job, 202);
+});
+
+app.post('/api/ingest/file', async (c) => {
+  const form = await c.req.formData();
+  const file = form.get('file');
+  if (!file || !(file instanceof File)) {
+    return c.json({ error: '请上传文件字段 file' }, 400);
+  }
+  const tagsRaw = String(form.get('tags') ?? '').trim();
+  const tags = tagsRaw
+    ? tagsRaw
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
+  const category = String(form.get('category') ?? '').trim() || undefined;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const job = enqueueFileJob({
+    filename: file.name,
+    mimeType: file.type || 'application/octet-stream',
+    buffer: bytes,
+    tags,
+    category,
+  });
+  return c.json(job, 202);
+});
+
+// --- Jobs & Real-time SSE ---
+
+app.get('/api/jobs', (c) => {
+  const limit = c.req.query('limit') ? Number(c.req.query('limit')) : 40;
+  return c.json({ items: listJobs(limit) });
+});
+
+app.get('/api/jobs/:id', (c) => {
+  const job = getJobById(c.req.param('id'));
+  if (!job) return c.json({ error: '任务不存在' }, 404);
+  return c.json(job);
+});
+
+app.post('/api/jobs/:id/retry', (c) => {
+  try {
+    const job = retryJob(c.req.param('id'));
+    return c.json(job, 202);
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 404);
+  }
+});
+
+app.get('/api/events', (c) =>
+  streamSSE(c, async (stream) => {
+    await stream.writeSSE({
+      event: 'connected',
+      data: JSON.stringify({ at: new Date().toISOString() }),
+    });
+
+    const unsub = subscribeEvents((evt) => {
+      void stream.writeSSE({
+        event: evt.type,
+        data: JSON.stringify(evt),
+      });
+    });
+
+    const heartbeat = setInterval(() => {
+      void stream.writeSSE({
+        event: 'ping',
+        data: JSON.stringify({ at: new Date().toISOString() }),
+      });
+    }, 25000);
+
+    await new Promise<void>((resolveDone) => {
+      stream.onAbort(() => {
+        clearInterval(heartbeat);
+        unsub();
+        resolveDone();
+      });
+    });
+  })
+);
+
+// --- Tags Governance ---
+
+app.get('/api/tags', (c) => c.json({ items: listTags() }));
+
+app.post('/api/tags/alias', async (c) => {
+  const body = await c.req.json();
+  try {
+    addTagAlias(String(body.alias ?? ''), String(body.target ?? ''));
+    return c.json({ ok: true, items: listTags() });
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+app.post('/api/tags/merge', async (c) => {
+  const body = await c.req.json();
+  try {
+    const res = mergeTags(String(body.source ?? ''), String(body.target ?? ''));
+    // Sync affected vault frontmatter files
+    for (const docId of res.affectedDocIds) {
+      const doc = getDocumentById(docId);
+      if (!doc) continue;
+      const vault = readVaultDocument(doc.file_path);
+      if (vault?.parsed) {
+        writeVaultDocument(doc.file_path, {
+          ...vault.parsed,
+          tags: doc.tags,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    }
+    return c.json({ ok: true, affected: res.affectedDocIds.length, items: listTags() });
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+// --- Providers & Model Routing ---
+
+app.get('/api/providers', (c) => {
+  const providers = listProviders().map(toPublicProvider);
+  const routes = listModelRoutes();
+  return c.json({ providers, routes });
+});
+
+app.post('/api/providers', async (c) => {
+  const body = await c.req.json();
+  const type = body.type as ProviderType;
+  if (!['openai-compatible', 'anthropic', 'gemini', 'ollama'].includes(type)) {
+    return c.json({ error: '不支持的 Provider 类型' }, 400);
+  }
+  const id = String(body.id || `prov_${randomUUID().replace(/-/g, '').slice(0, 8)}`);
+  const saved = upsertProvider({
+    id,
+    name: String(body.name || type).trim(),
+    type,
+    base_url: String(body.base_url || defaultBaseUrlForType(type)).trim(),
+    api_key: typeof body.api_key === 'string' ? body.api_key.trim() : undefined,
+    enabled: body.enabled !== undefined ? Boolean(body.enabled) : true,
+    default_model: body.default_model ? String(body.default_model).trim() : null,
+    models_cache: Array.isArray(body.models_cache) ? body.models_cache.map(String) : undefined,
+  });
+  return c.json(toPublicProvider(saved));
+});
+
+app.delete('/api/providers/:id', (c) => {
+  deleteProvider(c.req.param('id'));
+  return c.json({ ok: true });
+});
+
+app.post('/api/providers/:id/models', async (c) => {
+  const provider = getProviderById(c.req.param('id'));
+  if (!provider) return c.json({ error: 'Provider 不存在' }, 404);
+  try {
+    const models = await fetchProviderModels(provider);
+    const ids = models.map((m) => m.id);
+    const updated = upsertProvider({
+      id: provider.id,
+      name: provider.name,
+      type: provider.type,
+      base_url: provider.base_url,
+      default_model: provider.default_model || ids[0] || null,
+      models_cache: ids,
+    });
+    return c.json({ models, provider: toPublicProvider(updated) });
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+app.put('/api/routes', async (c) => {
+  const body = await c.req.json();
+  const routes: Array<{ role: ModelTaskRole; provider_id: string | null; model: string | null }> =
+    Array.isArray(body.routes) ? body.routes : [];
+  for (const r of routes) {
+    if (['summary_model', 'tagging_model', 'vision_model', 'embedding_model'].includes(r.role)) {
+      setModelRoute(r.role, r.provider_id ?? null, r.model ?? null);
+    }
+  }
+  return c.json({ routes: listModelRoutes() });
+});
+
+// --- Vault Operations & Assets ---
+
+app.post('/api/vault/reindex', (c) => {
+  const result = reindexVaultFromDisk();
+  return c.json({ ok: true, ...result });
+});
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+};
+
+app.get('/api/assets/:docId/:filename', (c) => {
+  const docId = c.req.param('docId').replace(/[^a-zA-Z0-9_-]/g, '');
+  const filename = c.req.param('filename').replace(/[/\\]/g, '');
+  const full = resolve(PATHS.VAULT_ASSETS_DIR, docId, filename);
+  if (!full.startsWith(PATHS.VAULT_ASSETS_DIR) || !existsSync(full)) {
+    return c.text('Not Found', 404);
+  }
+  const bytes = readFileSync(full);
+  const ct = MIME_BY_EXT[extname(full).toLowerCase()] || 'application/octet-stream';
+  return new Response(bytes, {
+    headers: { 'Content-Type': ct, 'Cache-Control': 'public, max-age=86400' },
+  });
+});
+
+// --- Built-in MCP Server ---
+
+app.post('/mcp', (c) => handleMcpRequest(c));
+
+// --- Static Web UI / PWA Hosting ---
+
+app.get('*', (c) => {
+  if (!existsSync(CONFIG.WEB_DIST_DIR)) {
+    return c.text(
+      'Personal KB API server is running. Build web UI with `bun run build` or run `bun run dev:web`.',
+      200
+    );
+  }
+  const reqPath = c.req.path === '/' ? '/index.html' : c.req.path;
+  const candidate = resolve(CONFIG.WEB_DIST_DIR, reqPath.replace(/^\/+/, ''));
+  if (candidate.startsWith(CONFIG.WEB_DIST_DIR) && existsSync(candidate)) {
+    const ext = extname(candidate).toLowerCase();
+    if (ext) {
+      return new Response(readFileSync(candidate), {
+        headers: { 'Content-Type': MIME_BY_EXT[ext] || 'application/octet-stream' },
+      });
+    }
+  }
+  const indexFile = join(CONFIG.WEB_DIST_DIR, 'index.html');
+  if (existsSync(indexFile)) {
+    return new Response(readFileSync(indexFile), {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  }
+  return c.text('Not Found', 404);
+});
+
+if (import.meta.main) {
+  const server = Bun.serve({
+    port: CONFIG.PORT,
+    hostname: CONFIG.HOST,
+    fetch: app.fetch,
+    idleTimeout: 120,
+  });
+  console.log(`[personal-kb] Server listening on ${server.hostname}:${server.port}`);
+  console.log(`[personal-kb] Vault directory: ${PATHS.VAULT_DIR}`);
+  console.log(`[personal-kb] SQLite database: ${PATHS.DB_PATH}`);
+}
