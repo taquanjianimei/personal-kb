@@ -1,145 +1,229 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-Hans">
   <head>
     <meta charset="UTF-8" />
-    <title>Personal KB Clipper</title>
+    <title>Personal KB 剪藏</title>
     <style>
       :root {
         color-scheme: light dark;
+        --bg: #f7f4ee;
+        --panel: #fdfbf7;
+        --subtle: #efe9df;
+        --border: rgba(31, 27, 22, 0.12);
+        --text: #1f1b16;
+        --secondary: #574f45;
+        --muted: #6f665a;
+        --accent: #2d5a4c;
+        --accent-hover: #23473c;
+        --accent-ink: #fdfbf7;
+        --pos: #1d6b47;
+        --pos-soft: rgba(29, 107, 71, 0.1);
+        --neg: #b43b30;
+        --neg-soft: rgba(180, 59, 48, 0.1);
       }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141311;
+          --panel: #1b1917;
+          --subtle: #24211e;
+          --border: rgba(239, 233, 222, 0.12);
+          --text: #efe9de;
+          --secondary: #b8b0a4;
+          --muted: #938b7f;
+          --accent: #6fa692;
+          --accent-hover: #83b6a3;
+          --accent-ink: #101714;
+          --pos: #6ab58b;
+          --pos-soft: rgba(106, 181, 139, 0.14);
+          --neg: #de7a70;
+          --neg-soft: rgba(222, 122, 112, 0.14);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
       body {
-        width: 340px;
+        width: 344px;
         margin: 0;
-        padding: 14px;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         font-size: 13px;
-        background: #12151c;
-        color: #eef1f6;
+        line-height: 1.5;
+        background: var(--bg);
+        color: var(--text);
+        line-break: strict;
+        -webkit-font-smoothing: antialiased;
       }
-      h1 {
-        font-size: 14px;
-        margin: 0 0 10px;
+
+      header {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
       }
-      .badge {
-        font-size: 10px;
-        font-family: monospace;
-        padding: 2px 6px;
-        border-radius: 6px;
-        background: #1d2433;
-        color: #60a5fa;
+
+      header h1 {
+        font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+        font-size: 15px;
+        font-weight: 600;
+        margin: 0;
+        letter-spacing: -0.01em;
       }
+
+      .preview {
+        font-size: 12px;
+        color: var(--muted);
+        padding: 6px 0 12px;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
       label {
         display: block;
-        font-size: 11px;
-        color: #8b94a5;
-        margin: 8px 0 4px;
-      }
-      input, select {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 7px 10px;
-        border-radius: 8px;
-        border: 1px solid #242a36;
-        background: #0c0e12;
-        color: #eef1f6;
         font-size: 12px;
+        font-weight: 500;
+        color: var(--secondary);
+        margin: 10px 0 4px;
       }
+
+      input,
+      select {
+        width: 100%;
+        height: 34px;
+        padding: 0 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        font-size: 13px;
+        font-family: inherit;
+        transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      input:focus,
+      select:focus {
+        outline: none;
+        border-color: var(--accent);
+      }
+
       .checks {
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        margin-top: 10px;
-      }
-      .check-item {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin: 0;
-        font-size: 11px;
-        color: #cbd5e1;
-        cursor: pointer;
-      }
-      .check-item input {
-        width: auto;
-        margin: 0;
-      }
-      .row {
-        display: flex;
         gap: 8px;
         margin-top: 12px;
       }
+
+      .check-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--secondary);
+        cursor: pointer;
+      }
+
+      .check-item input {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+
+      .row {
+        display: flex;
+        gap: 8px;
+        margin-top: 16px;
+      }
+
       button {
-        flex: 1;
-        padding: 8px 12px;
+        height: 36px;
+        padding: 0 12px;
         border-radius: 8px;
         border: none;
         cursor: pointer;
-        font-size: 12px;
-        font-weight: 600;
+        font-size: 13px;
+        font-weight: 500;
+        font-family: inherit;
+        transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease;
       }
+
       .primary {
-        background: #2563eb;
-        color: #fff;
+        flex: 1;
+        background: var(--accent);
+        color: var(--accent-ink);
       }
-      .primary:hover { background: #1d4ed8; }
-      .primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+      .primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .primary:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
       .secondary {
-        background: #191d26;
-        color: #cbd5e1;
-        border: 1px solid #242a36;
+        background: var(--subtle);
+        color: var(--text);
+        border: 1px solid var(--border);
       }
+
       .status {
-        margin-top: 10px;
+        margin-top: 12px;
         padding: 8px 10px;
         border-radius: 8px;
         font-size: 12px;
         line-height: 1.5;
         display: none;
       }
+
       .status.ok {
         display: block;
-        background: rgba(16, 185, 129, 0.12);
-        border: 1px solid rgba(16, 185, 129, 0.3);
-        color: #34d399;
+        background: var(--pos-soft);
+        color: var(--pos);
       }
+
       .status.err {
         display: block;
-        background: rgba(239, 68, 68, 0.12);
-        border: 1px solid rgba(239, 68, 68, 0.3);
-        color: #f87171;
-      }
-      .preview {
-        font-size: 11px;
-        color: #8b94a5;
-        margin-bottom: 6px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        background: var(--neg-soft);
+        color: var(--neg);
       }
     </style>
   </head>
   <body>
-    <h1>
-      <span>Personal KB 剪藏</span>
-      <span class="badge">DOM 直传</span>
-    </h1>
-    <div id="pagePreview" class="preview">正在读取当前页面...</div>
+    <header>
+      <svg width="22" height="22" viewBox="0 0 128 128" aria-hidden="true">
+        <rect width="128" height="128" rx="28" fill="var(--accent)" />
+        <rect x="30" y="24" width="68" height="80" rx="6" fill="var(--bg)" />
+        <path d="M74 24v28l8-6 8 6V24Z" fill="var(--accent)" />
+        <rect x="42" y="62" width="44" height="5" rx="2.5" fill="var(--text)" fill-opacity="0.72" />
+        <rect x="42" y="75" width="36" height="5" rx="2.5" fill="var(--text)" fill-opacity="0.45" />
+        <rect x="42" y="88" width="24" height="5" rx="2.5" fill="var(--text)" fill-opacity="0.3" />
+      </svg>
+      <h1>Personal KB 剪藏</h1>
+    </header>
+    <div id="pagePreview" class="preview">正在读取当前页面</div>
 
-    <label>后端服务地址（本地或 Tailscale HTTPS）</label>
-    <input id="serverUrl" type="text" placeholder="例如 127.0.0.1:3860" />
+    <label for="serverUrl">服务地址</label>
+    <input id="serverUrl" type="text" placeholder="127.0.0.1:3860" />
 
-    <label>API Token（未开启服务端鉴权可留空）</label>
-    <input id="apiToken" type="password" placeholder="可选 Bearer Token" />
+    <label for="apiToken">API Token（可选）</label>
+    <input id="apiToken" type="password" placeholder="未开启鉴权可留空" />
 
-    <label>指定标签（可选，逗号分隔）</label>
-    <input id="tags" type="text" placeholder="例如：AI工程, 架构" />
+    <label for="tags">标签（可选，逗号分隔）</label>
+    <input id="tags" type="text" placeholder="AI工程, 架构" />
 
-    <label>预设大类（可选）</label>
+    <label for="category">分类（可选）</label>
     <select id="category">
-      <option value="">由大模型自动分类</option>
+      <option value="">自动分类</option>
       <option value="AI工程">AI工程</option>
       <option value="前端开发">前端开发</option>
       <option value="后端架构">后端架构</option>
@@ -153,17 +237,17 @@
     <div class="checks">
       <label class="check-item">
         <input id="selectionOnly" type="checkbox" checked />
-        <span>页面有选中文本时优先剪藏选中区域</span>
+        <span>优先剪藏选中区域</span>
       </label>
       <label class="check-item">
         <input id="forceUpdate" type="checkbox" />
-        <span>强制覆盖同链接已有文档（保留个人批注）</span>
+        <span>覆盖同链接文档（保留批注）</span>
       </label>
     </div>
 
     <div class="row">
       <button id="saveCfgBtn" class="secondary">保存配置</button>
-      <button id="clipBtn" class="primary">一键剪藏当前页</button>
+      <button id="clipBtn" class="primary">剪藏当前页</button>
     </div>
 
     <div id="statusBox" class="status"></div>

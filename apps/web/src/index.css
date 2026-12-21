@@ -1,92 +1,261 @@
 @import "tailwindcss";
+@import "@fontsource-variable/noto-sans-sc";
+@import "@fontsource-variable/noto-serif-sc";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
     color-scheme: light;
-    --kb-bg: #fafbfc;
-    --kb-panel: #ffffff;
-    --kb-subtle: #f3f5f8;
-    --kb-border: #e5e8ee;
-    --kb-text: #111827;
-    --kb-muted: #6b7280;
+    --kb-rail: #f2eee7;
+    --kb-bg: #f7f4ee;
+    --kb-panel: #fdfbf7;
+    --kb-subtle: #efe9df;
+    --kb-border: rgba(31, 27, 22, 0.09);
+    --kb-border-strong: rgba(31, 27, 22, 0.16);
+    --kb-text: #1f1b16;
+    --kb-text-secondary: #574f45;
+    --kb-muted: #6f665a;
+    --kb-accent: #2d5a4c;
+    --kb-accent-hover: #23473c;
+    --kb-accent-ink: #fdfbf7;
+    --kb-accent-soft: rgba(45, 90, 76, 0.09);
+    --kb-accent-text: #254d40;
+    --kb-pos: #1d6b47;
+    --kb-pos-soft: rgba(29, 107, 71, 0.09);
+    --kb-neg: #b43b30;
+    --kb-neg-soft: rgba(180, 59, 48, 0.09);
+    --kb-warn: #946016;
+    --kb-warn-soft: rgba(148, 96, 22, 0.1);
+    --kb-shadow-sm: 0 1px 2px rgba(31, 27, 22, 0.05);
+    --kb-shadow-float: 0 10px 28px rgba(31, 27, 22, 0.08);
+    --kb-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --kb-font-sans: "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --kb-font-serif: "Noto Serif SC Variable", "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
+    --kb-font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
   }
 
   .dark {
     color-scheme: dark;
-    --kb-bg: #0c0e12;
-    --kb-panel: #12151c;
-    --kb-subtle: #191d26;
-    --kb-border: #242a36;
-    --kb-text: #eef1f6;
-    --kb-muted: #8b94a5;
+    --kb-rail: #11100e;
+    --kb-bg: #141311;
+    --kb-panel: #1b1917;
+    --kb-subtle: #24211e;
+    --kb-border: rgba(239, 233, 222, 0.09);
+    --kb-border-strong: rgba(239, 233, 222, 0.16);
+    --kb-text: #efe9de;
+    --kb-text-secondary: #b8b0a4;
+    --kb-muted: #938b7f;
+    --kb-accent: #6fa692;
+    --kb-accent-hover: #83b6a3;
+    --kb-accent-ink: #101714;
+    --kb-accent-soft: rgba(111, 166, 146, 0.12);
+    --kb-accent-text: #86ba9f;
+    --kb-pos: #6ab58b;
+    --kb-pos-soft: rgba(106, 181, 139, 0.12);
+    --kb-neg: #de7a70;
+    --kb-neg-soft: rgba(222, 122, 112, 0.12);
+    --kb-warn: #d6a45b;
+    --kb-warn-soft: rgba(214, 164, 91, 0.12);
+    --kb-shadow-sm: inset 0 1px 0 rgba(239, 233, 222, 0.06);
+    --kb-shadow-float: 0 16px 36px rgba(0, 0, 0, 0.45);
   }
 
+  html,
   body {
     background-color: var(--kb-bg);
     color: var(--kb-text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: var(--kb-font-sans);
+    line-break: strict;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: var(--kb-accent-soft);
+    color: var(--kb-text);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition-timing-function: var(--kb-ease);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--kb-accent);
+    outline-offset: 2px;
   }
 }
 
-/* Codex-inspired clean Markdown typography */
+.kb-serif {
+  font-family: var(--kb-font-serif);
+}
+
+.kb-mono {
+  font-family: var(--kb-font-mono);
+}
+
+.kb-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--kb-border-strong);
+  background-color: var(--kb-subtle);
+  color: var(--kb-muted);
+  font-family: var(--kb-font-mono);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-enter {
+  animation: kb-fade-rise 280ms var(--kb-ease) both;
+}
+
+@keyframes kb-fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-enter {
+    animation: none;
+  }
+}
+
+/* Editorial Markdown reading typography */
 .kb-markdown {
-  font-size: 0.95rem;
-  line-height: 1.78;
-  word-break: break-word;
+  font-family: var(--kb-font-sans);
+  font-size: 0.96875rem;
+  line-height: 1.82;
+  color: var(--kb-text);
+  line-break: strict;
+  overflow-wrap: break-word;
+}
+
+.kb-markdown > :first-child {
+  margin-top: 0;
 }
 
 .kb-markdown h1,
 .kb-markdown h2,
 .kb-markdown h3,
 .kb-markdown h4 {
+  font-family: var(--kb-font-serif);
   font-weight: 600;
-  letter-spacing: -0.015em;
-  margin-top: 1.5em;
-  margin-bottom: 0.6em;
-  line-height: 1.35;
+  color: var(--kb-text);
+  text-wrap: balance;
+  margin-top: 1.75em;
+  margin-bottom: 0.65em;
+  line-height: 1.38;
 }
 
-.kb-markdown h1 { font-size: 1.45rem; }
-.kb-markdown h2 { font-size: 1.2rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--kb-border); }
-.kb-markdown h3 { font-size: 1.05rem; }
+.kb-markdown h1 {
+  font-size: 1.5rem;
+  letter-spacing: -0.015em;
+}
 
-.kb-markdown p { margin: 0.85em 0; }
+.kb-markdown h2 {
+  font-size: 1.25rem;
+  letter-spacing: -0.01em;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--kb-border);
+}
+
+.kb-markdown h3 {
+  font-size: 1.075rem;
+}
+
+.kb-markdown h4 {
+  font-family: var(--kb-font-sans);
+  font-size: 0.96875rem;
+  font-weight: 600;
+}
+
+.kb-markdown p {
+  margin: 0.95em 0;
+}
+
+.kb-markdown em {
+  font-style: normal;
+  color: var(--kb-text-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--kb-border-strong);
+  text-underline-offset: 3px;
+}
+
+.kb-markdown strong {
+  font-weight: 600;
+  color: var(--kb-text);
+}
 
 .kb-markdown ul,
 .kb-markdown ol {
-  margin: 0.8em 0;
+  margin: 0.9em 0;
   padding-left: 1.5em;
 }
-.kb-markdown ul { list-style-type: disc; }
-.kb-markdown ol { list-style-type: decimal; }
-.kb-markdown li { margin: 0.3em 0; }
+
+.kb-markdown ul {
+  list-style-type: disc;
+}
+
+.kb-markdown ol {
+  list-style-type: decimal;
+}
+
+.kb-markdown li {
+  margin: 0.35em 0;
+}
 
 .kb-markdown blockquote {
-  margin: 1em 0;
-  padding: 0.65rem 1rem;
-  border-left: 3px solid #3b82f6;
-  background-color: var(--kb-subtle);
-  border-radius: 0 0.5rem 0.5rem 0;
-  color: var(--kb-muted);
+  margin: 1.25em 0;
+  padding: 0.5rem 0 0.5rem 1rem;
+  border-left: 2px solid var(--kb-accent);
+  color: var(--kb-text-secondary);
+}
+
+.kb-markdown blockquote > :first-child {
+  margin-top: 0;
+}
+
+.kb-markdown blockquote > :last-child {
+  margin-bottom: 0;
 }
 
 .kb-markdown code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.86em;
-  padding: 0.15em 0.4em;
-  border-radius: 0.3rem;
+  font-family: var(--kb-font-mono);
+  font-size: 0.85em;
+  padding: 0.12em 0.35em;
+  border-radius: 4px;
   background-color: var(--kb-subtle);
   border: 1px solid var(--kb-border);
 }
 
 .kb-markdown pre {
-  margin: 1em 0;
-  padding: 0.9rem 1rem;
-  border-radius: 0.6rem;
+  margin: 1.25em 0;
+  padding: 1rem;
+  border-radius: 8px;
   background-color: var(--kb-subtle);
   border: 1px solid var(--kb-border);
   overflow-x: auto;
+  line-height: 1.6;
 }
 
 .kb-markdown pre code {
@@ -97,43 +266,48 @@
 }
 
 .kb-markdown a {
-  color: #2563eb;
+  color: var(--kb-accent-text);
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-color: var(--kb-border-strong);
+  text-underline-offset: 3px;
+  transition: color 150ms var(--kb-ease), text-decoration-color 150ms var(--kb-ease);
 }
-.dark .kb-markdown a {
-  color: #60a5fa;
+
+.kb-markdown a:hover {
+  text-decoration-color: var(--kb-accent-text);
 }
 
 .kb-markdown img {
   max-width: 100%;
   height: auto;
-  border-radius: 0.6rem;
+  border-radius: 8px;
   border: 1px solid var(--kb-border);
-  margin: 1rem 0;
+  margin: 1.25rem 0;
 }
 
 .kb-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin: 1rem 0;
-  font-size: 0.88rem;
+  margin: 1.25rem 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .kb-markdown th,
 .kb-markdown td {
-  border: 1px solid var(--kb-border);
-  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid var(--kb-border);
+  padding: 0.5rem 0.75rem;
   text-align: left;
 }
 
 .kb-markdown th {
-  background-color: var(--kb-subtle);
-  font-weight: 600;
+  color: var(--kb-text-secondary);
+  font-weight: 500;
+  border-bottom-color: var(--kb-border-strong);
 }
 
 .kb-markdown hr {
   border: none;
   border-top: 1px solid var(--kb-border);
-  margin: 1.5rem 0;
+  margin: 2rem 0;
 }

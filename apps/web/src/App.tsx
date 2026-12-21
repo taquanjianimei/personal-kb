@@ -6,6 +6,7 @@ import {
   STATUS_LABELS,
   type DocumentRecord,
   type JobRecord,
+  type JobStage,
   type TagRecord,
 } from '@kb/shared';
 import {
@@ -24,13 +25,53 @@ import {
   Search,
   Settings,
   Sun,
-  Tag,
+  X,
   XCircle,
 } from 'lucide-react';
 import { api, ApiError, consumeLegacyToken, createEventStream, type StatsResponse } from './api';
 import { CaptureModal } from './components/CaptureModal';
 import { DocumentReader } from './components/DocumentReader';
 import { SettingsModal } from './components/SettingsModal';
+
+const IS_MAC = typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+const SEARCH_KEYCAP = IS_MAC ? '⌘K' : 'Ctrl K';
+
+const PIPELINE_STAGES: JobStage[] = [
+  'NORMALIZED',
+  'FETCHING',
+  'ASSET_LOCALIZING',
+  'AI_ENRICHING',
+  'INDEXING',
+  'READY',
+];
+
+function BrandMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 128 128"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect width="128" height="128" rx="28" fill="var(--kb-accent)" />
+      <rect x="30" y="24" width="68" height="80" rx="6" fill="var(--kb-bg)" />
+      <path d="M74 24v28l8-6 8 6V24Z" fill="var(--kb-accent)" />
+      <rect x="42" y="62" width="44" height="5" rx="2.5" fill="var(--kb-text)" fillOpacity="0.72" />
+      <rect x="42" y="75" width="36" height="5" rx="2.5" fill="var(--kb-text)" fillOpacity="0.45" />
+      <rect x="42" y="88" width="24" height="5" rx="2.5" fill="var(--kb-text)" fillOpacity="0.3" />
+    </svg>
+  );
+}
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}/${m}/${day}`;
+}
 
 export function App() {
   const [dark, setDark] = useState(() => {
@@ -59,6 +100,7 @@ export function App() {
   const [jobsPanelOpen, setJobsPanelOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState<'library' | 'jobs'>('library');
   const [loadingDocs, setLoadingDocs] = useState(false);
+  const [hasLoadedDocs, setHasLoadedDocs] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -81,7 +123,6 @@ export function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Reset mobile-only jobs nav when resizing back to desktop breakpoint
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
     const onChange = (e: MediaQueryListEvent) => {
@@ -96,7 +137,6 @@ export function App() {
     localStorage.setItem('kb_theme', dark ? 'dark' : 'light');
   }, [dark]);
 
-  // Handle Android PWA Web Share Target parameters (?share_url=...&share_text=...)
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
     const shared = [sp.get('share_title'), sp.get('share_text'), sp.get('share_url')]
@@ -110,7 +150,6 @@ export function App() {
     }
   }, []);
 
-  // Keyboard shortcut Cmd/Ctrl + K for quick search
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -155,6 +194,7 @@ export function App() {
       }
     } finally {
       setLoadingDocs(false);
+      setHasLoadedDocs(true);
     }
   }, [query, statusFilter, categoryFilter, platformFilter, tagFilter]);
 
@@ -184,7 +224,6 @@ export function App() {
     }
   };
 
-  // Bootstrap session cookie on initial load so <img> assets & SSE work when KB_API_TOKEN is enabled
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -204,7 +243,6 @@ export function App() {
               if (!cancelled) setAuthRequired(true);
             }
           } else {
-            // Check whether an existing HttpOnly session cookie is already valid
             try {
               await api.stats();
               if (!cancelled) setAuthRequired(false);
@@ -256,9 +294,9 @@ export function App() {
     if (!authReady || authRequired) return;
     const timer = setTimeout(() => {
       void refreshDocuments();
-    }, 150);
+    }, hasLoadedDocs ? 150 : 0);
     return () => clearTimeout(timer);
-  }, [authReady, authRequired, authVersion, refreshDocuments]);
+  }, [authReady, authRequired, authVersion, hasLoadedDocs, refreshDocuments]);
 
   useEffect(() => {
     selectedDocIdRef.current = selectedDocId;
@@ -272,7 +310,6 @@ export function App() {
     refreshDocumentsRef.current = refreshDocuments;
   }, [refreshDocuments]);
 
-  // Live SSE stream for async pipeline progress
   useEffect(() => {
     if (!authReady || authRequired) return;
     let closed = false;
@@ -333,6 +370,11 @@ export function App() {
   }, [authReady, authRequired, authVersion]);
 
   const activeJobsCount = jobs.filter((j) => j.stage !== 'READY' && j.stage !== 'FAILED').length;
+  const visibleTags = tags.filter((t) => t.doc_count > 0).slice(0, 24);
+  const visibleCategories = DEFAULT_CATEGORIES.filter((cat) => {
+    const count = stats?.categories.find((c) => c.category === cat)?.count ?? 0;
+    return count > 0 || categoryFilter === cat;
+  });
 
   const handleRetryJob = async (jobId: string) => {
     try {
@@ -347,41 +389,41 @@ export function App() {
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--kb-bg)] text-[var(--kb-text)]">
       {/* Main 3-Column Desktop Shell */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Column 1: Left Sidebar (Desktop) */}
-        <aside className="hidden md:flex w-60 shrink-0 flex-col border-r border-[var(--kb-border)] bg-[var(--kb-panel)]">
-          <div className="px-4 py-3.5 border-b border-[var(--kb-border)] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-mono text-xs font-bold">
-                KB
-              </div>
-              <div>
-                <div className="text-sm font-semibold leading-tight">Personal KB</div>
-                <div className="text-[10px] text-[var(--kb-muted)] font-mono">LOCAL-FIRST VAULT</div>
-              </div>
+        {/* Column 1: Left Navigation Rail (Desktop) */}
+        <aside className="hidden md:flex w-60 shrink-0 flex-col border-r border-[var(--kb-border)] bg-[var(--kb-rail)]">
+          <div className="h-14 px-4 border-b border-[var(--kb-border)] flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <BrandMark size={24} />
+              <span className="kb-serif text-[16px] font-semibold leading-none tracking-[-0.01em] truncate">
+                Personal KB
+              </span>
             </div>
             <button
+              type="button"
               onClick={() => setDark((d) => !d)}
-              className="p-1.5 rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)]"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[var(--kb-muted)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)] transition-colors"
               title="切换明暗主题"
+              aria-label="切换明暗主题"
             >
-              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {dark ? <Sun className="w-4 h-4" strokeWidth={1.5} /> : <Moon className="w-4 h-4" strokeWidth={1.5} />}
             </button>
           </div>
 
           <div className="p-3">
             <button
+              type="button"
               onClick={() => {
                 setInitialShareText(undefined);
                 setCaptureOpen(true);
               }}
-              className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shadow-xs transition"
+              className="w-full h-9 flex items-center justify-center gap-2 px-3 rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] text-[13px] font-medium shadow-[var(--kb-shadow-sm)] transition-colors active:scale-[0.98]"
             >
-              <Plus className="w-4 h-4" />
-              新建采集 / 上传
+              <Plus className="w-4 h-4" strokeWidth={1.75} />
+              <span>采集</span>
             </button>
           </div>
 
-          <nav className="flex-1 overflow-y-auto px-2.5 pb-4 space-y-5">
+          <nav className="flex-1 overflow-y-auto px-3 pb-4">
             {/* Status Views */}
             <div className="space-y-0.5">
               {[
@@ -395,125 +437,148 @@ export function App() {
                 return (
                   <button
                     key={item.id}
+                    type="button"
                     onClick={() => {
                       setStatusFilter(item.id);
                       setCategoryFilter('all');
                       setTagFilter(null);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition ${
+                    className={`w-full h-8 flex items-center justify-between px-2 rounded-lg text-[13px] transition-colors ${
                       active
-                        ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 font-medium'
-                        : 'text-[var(--kb-muted)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)]'
+                        ? 'bg-[var(--kb-panel)] text-[var(--kb-text)] font-medium shadow-[var(--kb-shadow-sm)]'
+                        : 'text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)]'
                     }`}
                   >
-                    <span className="flex items-center gap-2">
-                      <Icon className="w-3.5 h-3.5" />
-                      {item.label}
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? 'text-[var(--kb-accent-text)]' : 'text-[var(--kb-muted)]'
+                        }`}
+                        strokeWidth={1.5}
+                      />
+                      <span className="truncate">{item.label}</span>
                     </span>
-                    <span className="font-mono text-[11px] opacity-75">{item.count}</span>
+                    <span className="kb-mono kb-tabular text-xs text-[var(--kb-muted)]">{item.count}</span>
                   </button>
                 );
               })}
             </div>
 
             {/* Categories */}
-            <div className="space-y-1">
-              <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--kb-muted)]">
-                一级分类
+            {visibleCategories.length > 0 && (
+              <div className="mt-6">
+                <div className="px-2 mb-2 text-xs font-medium text-[var(--kb-muted)]">分类</div>
+                <div className="space-y-0.5">
+                  {visibleCategories.map((cat) => {
+                    const count = stats?.categories.find((c) => c.category === cat)?.count ?? 0;
+                    const active = categoryFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setCategoryFilter(active ? 'all' : cat);
+                          setTagFilter(null);
+                        }}
+                        className={`w-full h-8 flex items-center justify-between px-2 rounded-lg text-[13px] transition-colors ${
+                          active
+                            ? 'bg-[var(--kb-panel)] text-[var(--kb-text)] font-medium shadow-[var(--kb-shadow-sm)]'
+                            : 'text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <FolderOpen
+                            className={`w-4 h-4 shrink-0 ${
+                              active ? 'text-[var(--kb-accent-text)]' : 'text-[var(--kb-muted)]'
+                            }`}
+                            strokeWidth={1.5}
+                          />
+                          <span className="truncate">{cat}</span>
+                        </span>
+                        <span className="kb-mono kb-tabular text-xs text-[var(--kb-muted)]">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              {DEFAULT_CATEGORIES.map((cat) => {
-                const count = stats?.categories.find((c) => c.category === cat)?.count ?? 0;
-                if (count === 0 && categoryFilter !== cat) return null;
-                const active = categoryFilter === cat;
-                return (
-                  <button
-                    key={cat}
-                    onClick={() => {
-                      setCategoryFilter(active ? 'all' : cat);
-                      setTagFilter(null);
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition ${
-                      active
-                        ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 font-medium'
-                        : 'text-[var(--kb-muted)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-                      {cat}
-                    </span>
-                    <span className="font-mono text-[11px] opacity-75">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
+            )}
 
             {/* Controlled Tags */}
-            <div className="space-y-1.5">
-              <div className="px-2.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--kb-muted)]">
-                <span>高频标签</span>
+            <div className="mt-6">
+              <div className="px-2 mb-2 flex items-center justify-between text-xs font-medium text-[var(--kb-muted)]">
+                <span>标签</span>
                 {tagFilter && (
                   <button
+                    type="button"
                     onClick={() => setTagFilter(null)}
-                    className="text-blue-600 dark:text-blue-400 hover:underline normal-case"
+                    className="text-[var(--kb-accent-text)] hover:underline"
                   >
                     清除
                   </button>
                 )}
               </div>
               <div className="px-2 flex flex-wrap gap-1.5">
-                {tags
-                  .filter((t) => t.doc_count > 0)
-                  .slice(0, 24)
-                  .map((t) => {
-                    const active = tagFilter === t.name;
-                    return (
-                      <button
-                        key={t.id}
-                        onClick={() => setTagFilter(active ? null : t.name)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border transition ${
-                          active
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-[var(--kb-subtle)] border-[var(--kb-border)] text-[var(--kb-muted)] hover:text-[var(--kb-text)]'
-                        }`}
-                      >
-                        <Tag className="w-2.5 h-2.5" />
-                        {t.name}
-                        <span className="opacity-70 font-mono">{t.doc_count}</span>
-                      </button>
-                    );
-                  })}
-                {tags.filter((t) => t.doc_count > 0).length === 0 && (
-                  <span className="text-[11px] text-[var(--kb-muted)] px-1">暂无标签</span>
+                {visibleTags.map((t) => {
+                  const active = tagFilter === t.name;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTagFilter(active ? null : t.name)}
+                      className={`inline-flex items-center gap-1 h-6 px-2 rounded text-xs transition-colors ${
+                        active
+                          ? 'bg-[var(--kb-accent-soft)] text-[var(--kb-accent-text)] font-medium'
+                          : 'bg-[var(--kb-subtle)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-text)]'
+                      }`}
+                    >
+                      <span>{t.name}</span>
+                      <span className="kb-mono kb-tabular text-[var(--kb-muted)]">{t.doc_count}</span>
+                    </button>
+                  );
+                })}
+                {visibleTags.length === 0 && (
+                  <span className="text-xs text-[var(--kb-muted)]">暂无标签</span>
                 )}
               </div>
             </div>
           </nav>
 
           {/* Footer Utilities */}
-          <div className="p-2.5 border-t border-[var(--kb-border)] space-y-1">
+          <div className="p-3 border-t border-[var(--kb-border)] space-y-0.5 shrink-0">
             <button
+              type="button"
               onClick={() => setJobsPanelOpen((v) => !v)}
-              className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition"
+              className={`w-full h-8 flex items-center justify-between px-2 rounded-lg text-[13px] transition-colors ${
+                jobsPanelOpen
+                  ? 'bg-[var(--kb-panel)] text-[var(--kb-text)] font-medium shadow-[var(--kb-shadow-sm)]'
+                  : 'text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)]'
+              }`}
             >
               <span className="flex items-center gap-2">
-                <Activity className={`w-3.5 h-3.5 ${activeJobsCount > 0 ? 'text-blue-500 animate-pulse' : ''}`} />
-                解析任务队列
+                <Activity
+                  className={`w-4 h-4 shrink-0 ${
+                    activeJobsCount > 0 ? 'text-[var(--kb-accent-text)]' : 'text-[var(--kb-muted)]'
+                  }`}
+                  strokeWidth={1.5}
+                />
+                <span>解析队列</span>
               </span>
               {activeJobsCount > 0 ? (
-                <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-mono">
-                  {activeJobsCount} 运行中
+                <span className="inline-flex items-center gap-1.5 kb-mono kb-tabular text-xs text-[var(--kb-accent-text)]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--kb-accent)]" />
+                  {activeJobsCount}
                 </span>
               ) : (
-                <span className="font-mono text-[11px] opacity-70">{jobs.length}</span>
+                <span className="kb-mono kb-tabular text-xs text-[var(--kb-muted)]">{jobs.length}</span>
               )}
             </button>
             <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
-              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition"
+              className="w-full h-8 flex items-center gap-2 px-2 rounded-lg text-[13px] text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)] transition-colors"
             >
-              <Settings className="w-3.5 h-3.5" />
-              模型路由与治理设置
+              <Settings className="w-4 h-4 shrink-0 text-[var(--kb-muted)]" strokeWidth={1.5} />
+              <span>设置</span>
             </button>
           </div>
         </aside>
@@ -522,37 +587,42 @@ export function App() {
         <section
           className={`${
             selectedDocId ? 'hidden lg:flex' : 'flex'
-          } w-full lg:w-96 xl:w-[420px] shrink-0 flex-col border-r border-[var(--kb-border)] bg-[var(--kb-bg)]`}
+          } w-full lg:w-[360px] xl:w-[400px] shrink-0 flex-col border-r border-[var(--kb-border)] bg-[var(--kb-bg)]`}
         >
           {/* Mobile Header */}
-          <div className="md:hidden flex items-center justify-between px-4 py-3 border-b border-[var(--kb-border)] bg-[var(--kb-panel)]">
+          <div className="md:hidden h-14 flex items-center justify-between px-4 border-b border-[var(--kb-border)] bg-[var(--kb-rail)] shrink-0">
             <div className="flex items-center gap-2">
-              <div className="w-6 h-6 rounded-md bg-blue-600 text-white flex items-center justify-center font-mono text-[11px] font-bold">
-                KB
-              </div>
-              <span className="font-semibold text-sm">Personal KB</span>
+              <BrandMark size={24} />
+              <span className="kb-serif text-[16px] font-semibold leading-none tracking-[-0.01em]">
+                Personal KB
+              </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => setDark((d) => !d)}
-                className="p-1.5 rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)]"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[var(--kb-muted)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)] transition-colors"
+                aria-label="切换明暗主题"
               >
-                {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                {dark ? <Sun className="w-4 h-4" strokeWidth={1.5} /> : <Moon className="w-4 h-4" strokeWidth={1.5} />}
               </button>
               <button
+                type="button"
                 onClick={() => setSettingsOpen(true)}
-                className="p-1.5 rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)]"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[var(--kb-muted)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)] transition-colors"
+                aria-label="设置"
               >
-                <Settings className="w-4 h-4" />
+                <Settings className="w-4 h-4" strokeWidth={1.5} />
               </button>
             </div>
           </div>
 
           {mobileNav === 'jobs' ? (
-            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--kb-muted)] px-1">
-                异步采集与解析队列
-              </h2>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-medium text-[var(--kb-text)]">解析队列</h2>
+                <span className="kb-mono kb-tabular text-xs text-[var(--kb-muted)]">{jobs.length} 条</span>
+              </div>
               {jobs.map((job) => (
                 <JobCard
                   key={job.id}
@@ -565,30 +635,50 @@ export function App() {
                 />
               ))}
               {jobs.length === 0 && (
-                <div className="text-center py-12 text-xs text-[var(--kb-muted)]">暂无解析任务记录</div>
+                <div className="text-center py-12 text-[13px] text-[var(--kb-muted)]">暂无解析记录</div>
               )}
             </div>
           ) : (
             <>
-              {/* Search & Platform Filter Bar */}
-              <div className="p-3 space-y-2 border-b border-[var(--kb-border)] bg-[var(--kb-panel)]">
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--kb-muted)]" />
+              {/* Search & Filter Bar */}
+              <div className="p-3 space-y-2 border-b border-[var(--kb-border)] bg-[var(--kb-bg)] shrink-0">
+                <div className="relative flex items-center">
+                  <Search
+                    className="w-4 h-4 absolute left-3 text-[var(--kb-muted)] pointer-events-none"
+                    strokeWidth={1.5}
+                  />
                   <input
                     ref={searchInputRef}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="中文全文搜索标题、摘要、正文... (Ctrl+K)"
-                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    placeholder="搜索"
+                    aria-label="搜索文档"
+                    className="w-full h-9 pl-9 pr-14 text-[13px] rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] placeholder:text-[var(--kb-muted)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
                   />
+                  {query ? (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      aria-label="清空搜索"
+                      className="absolute right-2 w-6 h-6 inline-flex items-center justify-center rounded text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    </button>
+                  ) : (
+                    <kbd className="hidden sm:inline-flex kb-kbd absolute right-2 pointer-events-none">
+                      {SEARCH_KEYCAP}
+                    </kbd>
+                  )}
                 </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+
+                <div className="flex items-center gap-2 overflow-x-auto">
                   <select
                     value={platformFilter}
                     onChange={(e) => setPlatformFilter(e.target.value)}
-                    className="text-[11px] rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-2 py-1 focus:outline-none"
+                    aria-label="按来源筛选"
+                    className="h-7 px-2 text-xs rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
                   >
-                    <option value="all">全部平台</option>
+                    <option value="all">全部来源</option>
                     {Object.entries(PLATFORM_LABELS).map(([k, label]) => (
                       <option key={k} value={k}>
                         {label}
@@ -599,7 +689,8 @@ export function App() {
                   <select
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
-                    className="md:hidden text-[11px] rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-2 py-1 focus:outline-none"
+                    aria-label="按状态筛选"
+                    className="md:hidden h-7 px-2 text-xs rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] focus:outline-none"
                   >
                     <option value="all">全部状态</option>
                     <option value="inbox">收件箱</option>
@@ -610,7 +701,8 @@ export function App() {
                   <select
                     value={categoryFilter}
                     onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="md:hidden text-[11px] rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-2 py-1 focus:outline-none"
+                    aria-label="按分类筛选"
+                    className="md:hidden h-7 px-2 text-xs rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] focus:outline-none"
                   >
                     <option value="all">全部分类</option>
                     {DEFAULT_CATEGORIES.map((cat) => (
@@ -623,7 +715,8 @@ export function App() {
                   <select
                     value={tagFilter || ''}
                     onChange={(e) => setTagFilter(e.target.value || null)}
-                    className="md:hidden text-[11px] rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-2 py-1 focus:outline-none max-w-[110px]"
+                    aria-label="按标签筛选"
+                    className="md:hidden h-7 px-2 text-xs rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] focus:outline-none max-w-[112px]"
                   >
                     <option value="">全部标签</option>
                     {tags
@@ -631,88 +724,99 @@ export function App() {
                       .slice(0, 40)
                       .map((t) => (
                         <option key={t.id} value={t.name}>
-                          #{t.name} ({t.doc_count})
+                          {t.name} ({t.doc_count})
                         </option>
                       ))}
                   </select>
 
-                  <span className="ml-auto text-[11px] font-mono text-[var(--kb-muted)] shrink-0">
-                    {loadingDocs ? '检索中...' : `${totalDocs} 篇`}
+                  <span className="ml-auto kb-mono kb-tabular text-xs text-[var(--kb-muted)] shrink-0">
+                    {!hasLoadedDocs || loadingDocs ? '检索中' : `${totalDocs} 篇`}
                   </span>
                 </div>
               </div>
 
               {/* Document Cards List */}
               <div className="flex-1 overflow-y-auto divide-y divide-[var(--kb-border)]">
-                {docs.map((doc) => {
-                  const selected = doc.id === selectedDocId;
-                  return (
-                    <button
-                      key={doc.id}
-                      onClick={() => setSelectedDocId(doc.id)}
-                      className={`w-full text-left p-3.5 transition ${
-                        selected
-                          ? 'bg-blue-500/[0.08] border-l-2 border-l-blue-600'
-                          : 'hover:bg-[var(--kb-panel)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--kb-muted)] font-mono mb-1">
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text)]">
-                          {PLATFORM_LABELS[doc.platform] || doc.platform}
-                        </span>
-                        <span>{doc.category}</span>
+                {!hasLoadedDocs && (
+                  <div className="p-4 space-y-4">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="space-y-2 py-2">
+                        <div className="h-3 w-28 rounded bg-[var(--kb-subtle)]" />
+                        <div className="h-4 w-4/5 rounded bg-[var(--kb-subtle)]" />
+                        <div className="h-3 w-full rounded bg-[var(--kb-subtle)]" />
                       </div>
-                      <h3 className="text-sm font-medium leading-snug line-clamp-2 text-[var(--kb-text)]">
-                        {doc.title}
-                      </h3>
-                      {doc.summary && (
-                        <p className="text-xs text-[var(--kb-muted)] line-clamp-2 mt-1.5 leading-relaxed">
-                          {doc.summary}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap items-center gap-1 mt-2">
-                        {doc.tags.slice(0, 4).map((tag) => (
-                          <span
-                            key={tag}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--kb-subtle)] text-[var(--kb-muted)]"
-                          >
-                            #{tag}
-                          </span>
-                        ))}
-                        <span className="ml-auto text-[10px] font-mono text-[var(--kb-muted)]">
-                          {new Date(doc.updated_at).toLocaleDateString('zh-CN')}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                    ))}
+                  </div>
+                )}
 
-                {docs.length < totalDocs && (
-                  <div className="p-3 text-center">
+                {hasLoadedDocs &&
+                  docs.map((doc) => {
+                    const selected = doc.id === selectedDocId;
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => setSelectedDocId(doc.id)}
+                        className={`w-full text-left px-4 py-4 transition-colors ${
+                          selected
+                            ? 'bg-[var(--kb-panel)] shadow-[inset_2px_0_0_var(--kb-accent)]'
+                            : 'hover:bg-[var(--kb-panel)]/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs text-[var(--kb-muted)] kb-tabular">
+                          <span className="truncate">
+                            {PLATFORM_LABELS[doc.platform] || doc.platform} · {doc.category}
+                          </span>
+                          <span className="kb-mono shrink-0">{formatShortDate(doc.updated_at)}</span>
+                        </div>
+                        <h3 className="text-[15px] font-medium leading-[1.45] line-clamp-2 text-[var(--kb-text)] mt-1">
+                          {doc.title}
+                        </h3>
+                        {doc.summary && (
+                          <p className="text-[13px] text-[var(--kb-text-secondary)] line-clamp-2 mt-1 leading-[1.55]">
+                            {doc.summary}
+                          </p>
+                        )}
+                        {doc.tags.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-2 text-xs text-[var(--kb-muted)]">
+                            {doc.tags.slice(0, 4).map((tag) => (
+                              <span key={tag}>#{tag}</span>
+                            ))}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                {hasLoadedDocs && docs.length < totalDocs && (
+                  <div className="p-4">
                     <button
+                      type="button"
                       onClick={() => void handleLoadMore()}
                       disabled={loadingMore}
-                      className="w-full py-2 text-xs font-medium rounded-xl border border-[var(--kb-border)] bg-[var(--kb-panel)] hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] disabled:opacity-50 transition"
+                      className="w-full h-9 text-[13px] font-medium rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] hover:bg-[var(--kb-subtle)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-text)] disabled:opacity-50 transition-colors"
                     >
-                      {loadingMore
-                        ? '加载中...'
-                        : `加载更多（已显示 ${docs.length} / ${totalDocs} 篇）`}
+                      {loadingMore ? '加载中' : `加载更多（${docs.length} / ${totalDocs}）`}
                     </button>
                   </div>
                 )}
 
-                {!loadingDocs && docs.length === 0 && (
+                {hasLoadedDocs && !loadingDocs && docs.length === 0 && (
                   <div className="py-16 px-6 text-center space-y-3">
-                    <p className="text-sm font-medium">知识库还是空的</p>
-                    <p className="text-xs text-[var(--kb-muted)]">
-                      粘贴一个博客/知乎/小红书/X 链接，或上传一份 PDF/Markdown 文档试试吧。
+                    <p className="kb-serif text-base font-medium text-[var(--kb-text)]">暂无匹配文档</p>
+                    <p className="text-[13px] text-[var(--kb-muted)] leading-relaxed">
+                      粘贴网页链接、平台分享文案，或上传本地 Markdown 与 PDF 文件开始归档。
                     </p>
                     <button
-                      onClick={() => setCaptureOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white"
+                      type="button"
+                      onClick={() => {
+                        setInitialShareText(undefined);
+                        setCaptureOpen(true);
+                      }}
+                      className="inline-flex items-center gap-2 h-9 px-4 text-[13px] font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] transition-colors"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      立即采集第一篇
+                      <Plus className="w-4 h-4" strokeWidth={1.75} />
+                      采集文档
                     </button>
                   </div>
                 )}
@@ -741,53 +845,63 @@ export function App() {
       </div>
 
       {/* Mobile Bottom Tab Bar */}
-      <div className="md:hidden shrink-0 grid grid-cols-3 border-t border-[var(--kb-border)] bg-[var(--kb-panel)] pb-[env(safe-area-inset-bottom)]">
+      <div className="md:hidden shrink-0 grid grid-cols-3 border-t border-[var(--kb-border)] bg-[var(--kb-rail)] pb-[env(safe-area-inset-bottom)]">
         <button
+          type="button"
           onClick={() => {
             setMobileNav('library');
             setSelectedDocId(null);
           }}
-          className={`flex flex-col items-center py-2.5 text-[11px] gap-0.5 ${
-            mobileNav === 'library' ? 'text-blue-600 dark:text-blue-400 font-medium' : 'text-[var(--kb-muted)]'
+          className={`h-14 flex flex-col items-center justify-center text-xs gap-1 transition-colors ${
+            mobileNav === 'library' ? 'text-[var(--kb-accent-text)] font-medium' : 'text-[var(--kb-muted)]'
           }`}
         >
-          <Layers className="w-4 h-4" />
-          知识库
+          <Layers className="w-4 h-4" strokeWidth={1.5} />
+          <span>文档</span>
         </button>
         <button
+          type="button"
           onClick={() => {
             setInitialShareText(undefined);
             setCaptureOpen(true);
           }}
-          className="flex flex-col items-center py-2.5 text-[11px] gap-0.5 text-blue-600 dark:text-blue-400 font-medium"
+          className="h-14 flex flex-col items-center justify-center text-xs gap-1 text-[var(--kb-accent-text)] font-medium transition-colors"
         >
-          <Plus className="w-5 h-5" />
-          采集入库
+          <Plus className="w-4 h-4" strokeWidth={1.75} />
+          <span>采集</span>
         </button>
         <button
+          type="button"
           onClick={() => {
             setSelectedDocId(null);
             setMobileNav('jobs');
           }}
-          className={`flex flex-col items-center py-2.5 text-[11px] gap-0.5 ${
-            mobileNav === 'jobs' ? 'text-blue-600 dark:text-blue-400 font-medium' : 'text-[var(--kb-muted)]'
+          className={`h-14 flex flex-col items-center justify-center text-xs gap-1 transition-colors ${
+            mobileNav === 'jobs' ? 'text-[var(--kb-accent-text)] font-medium' : 'text-[var(--kb-muted)]'
           }`}
         >
-          <Activity className={`w-4 h-4 ${activeJobsCount > 0 ? 'animate-pulse text-blue-500' : ''}`} />
-          队列{activeJobsCount > 0 ? ` (${activeJobsCount})` : ''}
+          <Activity className="w-4 h-4" strokeWidth={1.5} />
+          <span className="kb-tabular">{activeJobsCount > 0 ? `队列 ${activeJobsCount}` : '队列'}</span>
         </button>
       </div>
 
       {/* Desktop Floating Jobs Drawer */}
       {jobsPanelOpen && (
-        <div className="hidden md:flex fixed bottom-4 left-64 z-40 w-96 max-h-[65vh] flex-col rounded-2xl bg-[var(--kb-panel)] border border-[var(--kb-border)] shadow-2xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[var(--kb-border)] flex items-center justify-between">
-            <span className="text-xs font-semibold">异步解析任务队列（SSE 实时推送）</span>
+        <div className="hidden md:flex fixed bottom-4 left-[252px] z-40 w-[380px] max-h-[64vh] flex-col rounded-xl bg-[var(--kb-panel)] border border-[var(--kb-border-strong)] shadow-[var(--kb-shadow-float)] overflow-hidden kb-enter">
+          <div className="h-12 px-4 border-b border-[var(--kb-border)] flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-medium text-[var(--kb-text)]">解析队列</span>
+              <span className="kb-mono kb-tabular text-xs text-[var(--kb-muted)]">
+                {activeJobsCount > 0 ? `${activeJobsCount} 运行中` : `${jobs.length} 条`}
+              </span>
+            </div>
             <button
+              type="button"
               onClick={() => setJobsPanelOpen(false)}
-              className="text-xs text-[var(--kb-muted)] hover:text-[var(--kb-text)]"
+              aria-label="关闭解析队列"
+              className="w-7 h-7 inline-flex items-center justify-center rounded text-[var(--kb-muted)] hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)] transition-colors"
             >
-              关闭
+              <X className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </div>
           <div className="flex-1 overflow-y-auto p-3 space-y-2">
@@ -803,7 +917,7 @@ export function App() {
               />
             ))}
             {jobs.length === 0 && (
-              <div className="py-8 text-center text-xs text-[var(--kb-muted)]">暂无任务</div>
+              <div className="py-8 text-center text-[13px] text-[var(--kb-muted)]">暂无任务</div>
             )}
           </div>
         </div>
@@ -818,7 +932,7 @@ export function App() {
           if (window.innerWidth < 768) {
             setSelectedDocId(null);
             setMobileNav('jobs');
-            showToast('采集任务已入队，正在后台解析');
+            showToast('采集任务已入队');
           } else {
             setJobsPanelOpen(true);
           }
@@ -827,7 +941,10 @@ export function App() {
       />
 
       {toast && (
-        <div className="fixed top-4 right-4 z-[70] max-w-xs rounded-xl border border-[var(--kb-border)] bg-[var(--kb-panel)] px-3.5 py-2.5 text-xs shadow-xl">
+        <div
+          role="status"
+          className="fixed top-4 right-4 z-[70] max-w-xs rounded-lg border border-[var(--kb-border-strong)] bg-[var(--kb-panel)] px-4 py-2 text-[13px] text-[var(--kb-text)] shadow-[var(--kb-shadow-float)] kb-enter"
+        >
           {toast}
         </div>
       )}
@@ -843,18 +960,18 @@ export function App() {
       />
 
       {authRequired && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
           <form
             onSubmit={handleUnlock}
-            className="w-full max-w-sm rounded-2xl border border-[var(--kb-border)] bg-[var(--kb-panel)] p-6 shadow-2xl space-y-4"
+            className="w-full max-w-sm rounded-2xl border border-[var(--kb-border-strong)] bg-[var(--kb-panel)] p-6 shadow-[var(--kb-shadow-float)] space-y-4 kb-enter"
           >
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-blue-600/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                <KeyRound className="w-5 h-5" />
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-accent-text)] flex items-center justify-center shrink-0">
+                <KeyRound className="w-4 h-4" strokeWidth={1.5} />
               </div>
               <div>
-                <h2 className="text-base font-semibold">访问验证</h2>
-                <p className="text-xs text-[var(--kb-muted)]">此实例已开启 KB_API_TOKEN 鉴权</p>
+                <h2 className="kb-serif text-base font-semibold text-[var(--kb-text)]">访问验证</h2>
+                <p className="text-xs text-[var(--kb-muted)]">已开启 KB_API_TOKEN 鉴权</p>
               </div>
             </div>
             <input
@@ -862,20 +979,20 @@ export function App() {
               autoFocus
               value={authTokenInput}
               onChange={(e) => setAuthTokenInput(e.target.value)}
-              placeholder="输入服务端 KB_API_TOKEN"
-              className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              placeholder="输入访问 Token"
+              className="w-full h-10 rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 text-[13px] kb-mono focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
             />
             {authError && (
-              <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
+              <div className="text-xs text-[var(--kb-neg)] bg-[var(--kb-neg-soft)] rounded-lg px-3 py-2">
                 {authError}
               </div>
             )}
             <button
               type="submit"
               disabled={authSubmitting}
-              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium transition"
+              className="w-full h-10 rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] disabled:opacity-60 text-[var(--kb-accent-ink)] text-[13px] font-medium transition-colors"
             >
-              {authSubmitting ? '验证中...' : '解锁知识库'}
+              {authSubmitting ? '验证中' : '解锁知识库'}
             </button>
           </form>
         </div>
@@ -892,42 +1009,75 @@ const JobCard: React.FC<{
   const isDone = job.stage === 'READY';
   const isFailed = job.stage === 'FAILED';
   const lastLog = job.stage_logs[job.stage_logs.length - 1];
+  const activeStageIdx = isDone
+    ? PIPELINE_STAGES.length - 1
+    : isFailed
+      ? PIPELINE_STAGES.indexOf(job.error_stage || 'NORMALIZED')
+      : PIPELINE_STAGES.indexOf(job.stage);
 
   return (
-    <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-3 space-y-1.5 text-xs">
+    <div className="rounded-lg border border-[var(--kb-border)] bg-[var(--kb-bg)] p-3 space-y-2 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-medium truncate">{job.input_preview}</span>
-        <span className="shrink-0 flex items-center gap-1 font-mono text-[11px]">
+        <span className="text-[13px] font-medium truncate text-[var(--kb-text)]">{job.input_preview}</span>
+        <span
+          className={`shrink-0 inline-flex items-center gap-1 text-xs ${
+            isDone
+              ? 'text-[var(--kb-pos)]'
+              : isFailed
+                ? 'text-[var(--kb-neg)]'
+                : 'text-[var(--kb-accent-text)]'
+          }`}
+        >
           {isDone ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+            <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.5} />
           ) : isFailed ? (
-            <XCircle className="w-3.5 h-3.5 text-red-500" />
+            <XCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
           ) : (
-            <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
           )}
           {STAGE_LABELS[job.stage] || job.stage}
         </span>
       </div>
-      {lastLog && <p className="text-[11px] text-[var(--kb-muted)] line-clamp-2">{lastLog.message}</p>}
-      <div className="flex items-center justify-between pt-1">
-        <span className="text-[10px] font-mono text-[var(--kb-muted)]">
-          {new Date(job.updated_at).toLocaleTimeString('zh-CN')}
+
+      {/* 6-step archival pipeline progress track */}
+      <div className="grid grid-cols-6 gap-1" aria-hidden="true">
+        {PIPELINE_STAGES.map((stage, idx) => {
+          let fillClass = 'bg-[var(--kb-border-strong)]';
+          if (isFailed) {
+            if (idx < activeStageIdx) fillClass = 'bg-[var(--kb-accent)]';
+            else if (idx === activeStageIdx) fillClass = 'bg-[var(--kb-neg)]';
+          } else if (isDone || idx <= activeStageIdx) {
+            fillClass = 'bg-[var(--kb-accent)]';
+          }
+          return <span key={stage} className={`h-1 rounded-[2px] ${fillClass}`} />;
+        })}
+      </div>
+
+      {lastLog && (
+        <p className="text-xs text-[var(--kb-muted)] line-clamp-2 leading-relaxed">{lastLog.message}</p>
+      )}
+
+      <div className="flex items-center justify-between pt-0.5">
+        <span className="kb-mono kb-tabular text-xs text-[var(--kb-muted)]">
+          {new Date(job.updated_at).toLocaleTimeString('zh-CN', { hour12: false })}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           {job.doc_id && (
             <button
+              type="button"
               onClick={() => onOpenDoc(job.doc_id!)}
-              className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+              className="text-xs font-medium text-[var(--kb-accent-text)] hover:underline"
             >
-              查看文档
+              打开
             </button>
           )}
           {isFailed && (
             <button
+              type="button"
               onClick={() => onRetry(job.id)}
-              className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400 hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--kb-warn)] hover:underline"
             >
-              <RefreshCw className="w-3 h-3" />
+              <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
               重试
             </button>
           )}

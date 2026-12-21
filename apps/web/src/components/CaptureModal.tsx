@@ -66,7 +66,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
       const cat = category || undefined;
 
       if (tab === 'url') {
-        if (!urlInput.trim()) throw new Error('请输入网页链接或平台分享文案');
+        if (!urlInput.trim()) throw new Error('请输入网页链接或分享文案');
         const job = await api.ingestUrl({
           input: urlInput.trim(),
           tags: tags.length ? tags : undefined,
@@ -94,7 +94,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
         onSubmitted(job.id);
         onClose();
       } else {
-        if (!file) throw new Error('请选择要上传的文档');
+        if (!file) throw new Error('请选择要上传的文件');
         const job = await api.ingestFile(file, {
           tags: tags.length ? tags : undefined,
           category: cat,
@@ -114,33 +114,35 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl bg-[var(--kb-panel)] border border-[var(--kb-border)] shadow-2xl overflow-hidden">
+      <div className="w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl bg-[var(--kb-panel)] border border-[var(--kb-border-strong)] shadow-[var(--kb-shadow-float)] overflow-hidden kb-enter">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--kb-border)]">
           <div>
-            <h2 className="text-base font-semibold">快捷采集入库</h2>
-            <p className="text-xs text-[var(--kb-muted)] mt-0.5">
-              支持直接粘贴小红书 / 知乎 / X 分享文案、博客链接或上传本地文档
+            <h2 className="kb-serif text-base font-semibold text-[var(--kb-text)]">采集入库</h2>
+            <p className="text-xs text-[var(--kb-muted)] mt-1">
+              支持小红书、知乎、X 分享文案、网页链接或本地文档
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)]"
+            aria-label="关闭采集窗口"
+            className="w-8 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
 
         <div className="px-5 pt-4">
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--kb-subtle)] border border-[var(--kb-border)]">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)]">
             {[
-              { id: 'url' as const, label: '链接 / 分享', icon: Link2 },
-              { id: 'text' as const, label: '文本 / 笔记', icon: NotebookPen },
-              { id: 'file' as const, label: '上传文档', icon: FileUp },
+              { id: 'url' as const, label: '链接', icon: Link2 },
+              { id: 'text' as const, label: '文本', icon: NotebookPen },
+              { id: 'file' as const, label: '文件', icon: FileUp },
             ].map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -152,14 +154,14 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
                     setTab(item.id);
                     setError(null);
                   }}
-                  className={`flex items-center justify-center gap-1.5 py-2 text-xs font-medium rounded-lg transition ${
+                  className={`h-8 flex items-center justify-center gap-2 text-xs font-medium rounded-[4px] transition-colors ${
                     active
-                      ? 'bg-[var(--kb-panel)] text-[var(--kb-text)] shadow-xs border border-[var(--kb-border)]'
+                      ? 'bg-[var(--kb-panel)] text-[var(--kb-text)] shadow-[var(--kb-shadow-sm)]'
                       : 'text-[var(--kb-muted)] hover:text-[var(--kb-text)]'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                  {item.label}
+                  <Icon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>{item.label}</span>
                 </button>
               );
             })}
@@ -170,26 +172,26 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
           {tab === 'url' && (
             <div className="space-y-2">
               <label className="block text-xs font-medium text-[var(--kb-muted)]">
-                粘贴网页链接或 App 分享口令
+                链接或分享文案
               </label>
               <textarea
                 rows={4}
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="直接粘贴分享文本或文章 URL，系统会自动提取链接、展开短链并清理追踪参数..."
-                className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                placeholder="粘贴 URL 或 App 分享文案，自动提取链接并清理追踪参数"
+                className="w-full rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 py-2 text-[14px] leading-relaxed placeholder:text-[var(--kb-muted)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
               />
               {urlInput.trim() && (
-                <div className="text-xs px-3 py-2 rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)] flex items-center justify-between gap-2">
-                  <span className="truncate text-[var(--kb-muted)]">
-                    {detectedUrl ? `识别链接：${detectedUrl}` : '未检测到有效链接'}
+                <div className="text-xs px-3 py-2 rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)] flex items-center justify-between gap-3">
+                  <span className="truncate kb-mono text-[var(--kb-text-secondary)]">
+                    {detectedUrl ? detectedUrl : '未识别到有效链接'}
                   </span>
-                  <label className="flex items-center gap-1.5 shrink-0 cursor-pointer">
+                  <label className="flex items-center gap-2 shrink-0 cursor-pointer text-[var(--kb-text-secondary)]">
                     <input
                       type="checkbox"
                       checked={forceRefetch}
                       onChange={(e) => setForceRefetch(e.target.checked)}
-                      className="rounded"
+                      className="accent-[var(--kb-accent)]"
                     />
                     <span>强制重抓</span>
                   </label>
@@ -202,26 +204,26 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-[var(--kb-muted)] mb-1">
-                  标题（可选，留空由 AI 自动提炼）
+                  标题（可选，留空自动生成）
                 </label>
                 <input
                   type="text"
                   value={textTitle}
                   onChange={(e) => setTextTitle(e.target.value)}
-                  placeholder="例如：2026 RAG 架构实践笔记"
-                  className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  placeholder="例如：2026 RAG 架构笔记"
+                  className="w-full h-9 rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 text-[14px] placeholder:text-[var(--kb-muted)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-[var(--kb-muted)] mb-1">
-                  正文内容（支持 Markdown）
+                  正文（支持 Markdown）
                 </label>
                 <textarea
                   rows={6}
                   value={textContent}
                   onChange={(e) => setTextContent(e.target.value)}
-                  placeholder="粘贴文章正文、会议纪要或个人灵感笔记..."
-                  className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3.5 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  placeholder="粘贴正文、纪要或笔记"
+                  className="w-full rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 py-2 text-[13px] kb-mono leading-relaxed placeholder:text-[var(--kb-muted)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
                 />
               </div>
             </div>
@@ -230,7 +232,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
           {tab === 'file' && (
             <div className="space-y-2">
               <label className="block text-xs font-medium text-[var(--kb-muted)]">
-                支持 PDF / DOCX / Markdown / TXT / HTML 及截图图片（PNG/JPG/WebP，单文件最大 50MB）
+                支持 PDF、DOCX、Markdown、TXT、HTML 与截图（单文件上限 50MB）
               </label>
               <label
                 onDragOver={(e) => {
@@ -244,18 +246,18 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
                   const dropped = e.dataTransfer.files?.[0];
                   if (dropped) setFile(dropped);
                 }}
-                className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed bg-[var(--kb-bg)] p-8 cursor-pointer transition ${
-                  dragOver ? 'border-blue-500 bg-blue-500/5' : 'border-[var(--kb-border)] hover:border-blue-500/60'
+                className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed bg-[var(--kb-bg)] p-8 cursor-pointer transition-colors ${
+                  dragOver
+                    ? 'border-[var(--kb-accent)] bg-[var(--kb-accent-soft)]'
+                    : 'border-[var(--kb-border-strong)] hover:border-[var(--kb-accent)]'
                 }`}
               >
-                <FileUp className="w-7 h-7 text-[var(--kb-muted)]" />
-                <span className="text-sm font-medium">
-                  {file ? file.name : '点击或拖拽本地文件到此处上传'}
+                <FileUp className="w-6 h-6 text-[var(--kb-muted)]" strokeWidth={1.5} />
+                <span className="text-[14px] font-medium text-[var(--kb-text)]">
+                  {file ? file.name : '点击或拖拽文件到此上传'}
                 </span>
-                <span className="text-xs text-[var(--kb-muted)]">
-                  {file
-                    ? `${(file.size / 1024).toFixed(1)} KB`
-                    : '原件将安全保存在 vault/assets/，正文自动转为统一 Markdown'}
+                <span className="text-xs text-[var(--kb-muted)] kb-tabular">
+                  {file ? `${(file.size / 1024).toFixed(1)} KB` : '原件保存至 vault/assets/，正文转为 Markdown'}
                 </span>
                 <input
                   type="file"
@@ -270,14 +272,14 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div>
               <label className="block text-xs font-medium text-[var(--kb-muted)] mb-1">
-                预设大类（可选）
+                分类（可选）
               </label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 py-2 text-sm focus:outline-none"
+                className="w-full h-9 rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 text-[13px] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
               >
-                <option value="">由大模型自动分类</option>
+                <option value="">自动分类</option>
                 {DEFAULT_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
@@ -287,20 +289,20 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--kb-muted)] mb-1">
-                指定必含标签（可选，逗号分隔）
+                标签（可选，逗号分隔）
               </label>
               <input
                 type="text"
                 value={tagsInput}
                 onChange={(e) => setTagsInput(e.target.value)}
-                placeholder="例如：RAG, 架构设计"
-                className="w-full rounded-xl bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 py-2 text-sm focus:outline-none"
+                placeholder="RAG, 架构设计"
+                className="w-full h-9 rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 text-[13px] placeholder:text-[var(--kb-muted)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
               />
             </div>
           </div>
 
           {error && (
-            <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
+            <div className="text-xs text-[var(--kb-neg)] bg-[var(--kb-neg-soft)] rounded-lg px-3 py-2">
               {error}
             </div>
           )}
@@ -309,17 +311,17 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm rounded-xl border border-[var(--kb-border)] hover:bg-[var(--kb-subtle)]"
+              className="h-9 px-4 text-[13px] rounded-lg border border-[var(--kb-border)] text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] transition-colors"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 transition"
+              className="h-9 inline-flex items-center gap-2 px-4 text-[13px] font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] disabled:opacity-50 transition-colors active:scale-[0.98]"
             >
-              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-              提交异步解析
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />}
+              <span>提交解析</span>
             </button>
           </div>
         </form>

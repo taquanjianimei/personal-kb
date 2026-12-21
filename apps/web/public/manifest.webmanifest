@@ -1,13 +1,13 @@
 {
   "id": "/",
-  "name": "Personal KB — 个人 AI 知识库",
+  "name": "Personal KB — 本地知识库",
   "short_name": "Personal KB",
-  "description": "多平台链接、文档采集与 AI 摘要标签知识库",
+  "description": "多平台链接与文档归档阅读知识库",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0f1115",
-  "theme_color": "#0f1115",
+  "background_color": "#141311",
+  "theme_color": "#141311",
   "icons": [
     {
       "src": "/icon-192.png",
