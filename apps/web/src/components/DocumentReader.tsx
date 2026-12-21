@@ -29,8 +29,34 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from './ui/alert-dialog';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from './ui/select';
+import { Textarea } from './ui/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
-const IS_MAC = typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 const SAVE_KEYCAP = IS_MAC ? '⌘S' : 'Ctrl S';
 
 interface DocumentReaderProps {
@@ -108,7 +134,6 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
   const activeDocIdRef = useRef<string | null>(null);
   const notesSectionRef = useRef<HTMLElement | null>(null);
   const notesInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const reprocessWrapRef = useRef<HTMLDivElement | null>(null);
 
   const load = async (id: string, opts?: { silent?: boolean }) => {
     const seq = ++loadSeqRef.current;
@@ -152,17 +177,6 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
     }
   }, [docId, syncVersion]);
 
-  useEffect(() => {
-    if (!reprocessMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (reprocessWrapRef.current && !reprocessWrapRef.current.contains(e.target as Node)) {
-        setReprocessMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [reprocessMenuOpen]);
-
   const notesDirty = Boolean(doc && notes !== (doc.personal_notes || ''));
 
   useEffect(() => {
@@ -178,10 +192,10 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
 
   if (!docId) {
     return (
-      <div className="h-full flex flex-col items-center justify-center text-center p-8 bg-[var(--kb-panel)]">
-        <FileText className="w-8 h-8 mb-4 text-[var(--kb-muted)] opacity-50" strokeWidth={1.25} />
-        <p className="kb-serif text-lg font-medium text-[var(--kb-text)]">选择一篇文档</p>
-        <p className="text-[13px] text-[var(--kb-muted)] mt-2 max-w-sm leading-relaxed">
+      <div className="h-full flex flex-col items-center justify-center text-center p-8 bg-card">
+        <FileText className="w-8 h-8 mb-4 text-muted-foreground opacity-50" strokeWidth={1.25} />
+        <p className="kb-serif text-lg font-medium text-foreground">选择一篇文档</p>
+        <p className="text-[13px] text-muted-foreground mt-2 max-w-md leading-relaxed">
           所有文档以 Markdown 与 YAML Frontmatter 归档于本地 vault/ 目录，支持全文检索与独立批注。
         </p>
       </div>
@@ -190,7 +204,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
 
   if (loading && !doc) {
     return (
-      <div className="h-full flex items-center justify-center bg-[var(--kb-panel)] text-[var(--kb-muted)] gap-2 text-[13px]">
+      <div className="h-full flex items-center justify-center bg-card text-muted-foreground gap-2 text-[13px]">
         <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
         <span>加载中</span>
       </div>
@@ -199,7 +213,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
 
   if (!doc) {
     return (
-      <div className="h-full flex items-center justify-center bg-[var(--kb-panel)] text-[13px] text-[var(--kb-neg)]">
+      <div className="h-full flex items-center justify-center bg-card text-[13px] text-destructive">
         {error || '文档不存在'}
       </div>
     );
@@ -306,8 +320,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
     }
   };
 
-  const handleOpenReprocessMenu = async () => {
-    const next = !reprocessMenuOpen;
+  const handleReprocessOpenChange = async (next: boolean) => {
     setReprocessMenuOpen(next);
     if (next && providers.length === 0) {
       try {
@@ -335,7 +348,6 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
   };
 
   const handleDelete = async () => {
-    if (!window.confirm(`确认删除文档《${doc.title}》及其本地 Vault 文件？`)) return;
     setError(null);
     try {
       await api.deleteDocument(doc.id);
@@ -373,199 +385,247 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
   ].filter(Boolean);
 
   return (
-    <div className="h-full flex flex-col bg-[var(--kb-panel)]">
+    <div className="h-full flex flex-col bg-card">
       {/* Top Action Bar */}
-      <div className="shrink-0 min-h-14 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-[var(--kb-border)] bg-[var(--kb-panel)]">
+      <div className="shrink-0 min-h-14 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-border bg-card">
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={onBackMobile}
-            className="lg:hidden w-8 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-            title="返回列表"
+            className="lg:hidden"
             aria-label="返回列表"
           >
-            <ArrowLeft className="w-4 h-4" strokeWidth={1.5} />
-          </button>
+            <ArrowLeft strokeWidth={1.5} />
+          </Button>
 
-          <select
+          <Select
             value={doc.status}
-            onChange={(e) => void handleStatusChange(e.target.value as DocStatus)}
-            aria-label="阅读状态"
-            className="h-8 text-xs font-medium rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text)] px-2 focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
+            onValueChange={(v) => void handleStatusChange(v as DocStatus)}
           >
-            {(['inbox', 'reading', 'archived'] as DocStatus[]).map((st) => (
-              <option key={st} value={st}>
-                {STATUS_LABELS[st]}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger size="sm" className="min-w-[88px] font-medium" aria-label="阅读状态">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(['inbox', 'reading', 'archived'] as DocStatus[]).map((st) => (
+                <SelectItem key={st} value={st}>
+                  {STATUS_LABELS[st]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          <select
-            value={doc.category}
-            onChange={(e) => void handleCategoryChange(e.target.value)}
-            aria-label="所属分类"
-            className="h-8 text-xs rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] px-2 focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
-          >
-            {DEFAULT_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+          <Select value={doc.category} onValueChange={(v) => void handleCategoryChange(v)}>
+            <SelectTrigger size="sm" className="min-w-[96px]" aria-label="所属分类">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {DEFAULT_CATEGORIES.map((c) => (
+                <SelectItem key={c} value={c}>
+                  {c}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
-        <div className="flex items-center gap-1" ref={reprocessWrapRef}>
-          <div className="relative inline-flex items-center">
-            <button
-              type="button"
+        <div className="flex items-center gap-1">
+          <div className="inline-flex items-center">
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => void handleReprocess()}
               disabled={reprocessing}
-              className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-l-lg bg-[var(--kb-subtle)] hover:text-[var(--kb-accent-text)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] transition-colors disabled:opacity-50"
-              title="使用默认路由重新提炼摘要与标签（保留批注）"
+              className="rounded-r-none border-r-0"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${reprocessing ? 'animate-spin' : ''}`} strokeWidth={1.5} />
+              <RefreshCw
+                className={reprocessing ? 'animate-spin' : ''}
+                strokeWidth={1.5}
+              />
               <span className="hidden sm:inline">重解析</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleOpenReprocessMenu()}
-              disabled={reprocessing}
-              className="h-8 w-7 inline-flex items-center justify-center rounded-r-lg bg-[var(--kb-subtle)] hover:text-[var(--kb-accent-text)] border-y border-r border-[var(--kb-border)] text-[var(--kb-muted)] transition-colors disabled:opacity-50"
-              title="指定模型重解析"
-              aria-label="指定模型重解析"
-            >
-              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-
-            {reprocessMenuOpen && (
-              <div className="absolute right-0 top-10 z-30 w-72 rounded-xl border border-[var(--kb-border-strong)] bg-[var(--kb-panel)] shadow-[var(--kb-shadow-float)] p-4 space-y-3 kb-enter">
-                <div className="text-[13px] font-medium text-[var(--kb-text)]">指定模型重解析</div>
-                <select
-                  value={reprocessProviderId}
-                  onChange={(e) => {
-                    const pid = e.target.value;
+            </Button>
+            <Popover open={reprocessMenuOpen} onOpenChange={(v) => void handleReprocessOpenChange(v)}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={reprocessing}
+                  className="rounded-l-none px-1.5"
+                  aria-label="指定模型重解析"
+                >
+                  <ChevronDown strokeWidth={1.5} />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="space-y-3">
+                <div className="text-[13px] font-medium text-foreground">指定模型重解析</div>
+                <Select
+                  value={reprocessProviderId || '__default__'}
+                  onValueChange={(v) => {
+                    const pid = v === '__default__' ? '' : v;
                     setReprocessProviderId(pid);
                     const found = providers.find((p) => p.id === pid);
                     setReprocessModel(found?.default_model || found?.models_cache[0] || '');
                   }}
-                  className="w-full h-9 text-xs rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 focus:outline-none focus:border-[var(--kb-accent)]"
                 >
-                  <option value="">使用默认摘要路由</option>
-                  {providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.type})
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger size="sm" className="w-full bg-background">
+                    <SelectValue placeholder="使用默认摘要路由" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__">使用默认摘要路由</SelectItem>
+                    {providers.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name} ({p.type})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 {reprocessProviderId && (
                   <>
-                    <input
+                    <Input
                       list="reprocess-models-list"
                       value={reprocessModel}
                       onChange={(e) => setReprocessModel(e.target.value)}
                       placeholder="模型 ID"
-                      className="w-full h-9 text-xs kb-mono rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-3 focus:outline-none focus:border-[var(--kb-accent)]"
+                      className="h-8 text-xs kb-mono bg-background"
                     />
                     <datalist id="reprocess-models-list">
-                      {(providers.find((p) => p.id === reprocessProviderId)?.models_cache ?? []).map((m) => (
-                        <option key={m} value={m} />
-                      ))}
+                      {(providers.find((p) => p.id === reprocessProviderId)?.models_cache ?? []).map(
+                        (m) => (
+                          <option key={m} value={m} />
+                        )
+                      )}
                     </datalist>
                   </>
                 )}
                 <div className="flex justify-end gap-2 pt-1">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     onClick={() => setReprocessMenuOpen(false)}
-                    className="h-8 px-3 text-xs rounded-lg border border-[var(--kb-border)] hover:bg-[var(--kb-subtle)] text-[var(--kb-text-secondary)] transition-colors"
                   >
                     取消
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    size="sm"
                     onClick={() =>
                       void handleReprocess(
                         reprocessProviderId
-                          ? { provider_id: reprocessProviderId, model: reprocessModel.trim() || undefined }
+                          ? {
+                              provider_id: reprocessProviderId,
+                              model: reprocessModel.trim() || undefined,
+                            }
                           : undefined
                       )
                     }
-                    className="h-8 px-3 text-xs font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] transition-colors"
                   >
                     开始解析
-                  </button>
+                  </Button>
                 </div>
-              </div>
-            )}
+              </PopoverContent>
+            </Popover>
           </div>
 
-          <button
-            type="button"
-            onClick={jumpToNotes}
-            className="relative h-8 inline-flex items-center gap-1.5 px-2.5 text-xs rounded-lg border border-transparent hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-            title="跳至批注"
-            aria-label="跳至批注"
-          >
-            <MessageSquareText className="w-4 h-4" strokeWidth={1.5} />
-            {(notesDirty || notes.trim().length > 0) && (
-              <span
-                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                  notesDirty ? 'bg-[var(--kb-warn)]' : 'bg-[var(--kb-accent)]'
-                }`}
-              />
-            )}
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={jumpToNotes}
+                className="relative"
+                aria-label="跳至批注"
+              >
+                <MessageSquareText strokeWidth={1.5} />
+                {(notesDirty || notes.trim().length > 0) && (
+                  <span
+                    className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                      notesDirty ? 'bg-warning' : 'bg-primary'
+                    }`}
+                  />
+                )}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>跳至批注</TooltipContent>
+          </Tooltip>
 
-          <button
-            type="button"
+          <Button
+            variant={showRaw ? 'secondary' : 'ghost'}
+            size="sm"
             onClick={() => setShowRaw((v) => !v)}
-            className={`h-8 inline-flex items-center gap-1.5 px-3 text-xs rounded-lg border transition-colors ${
-              showRaw
-                ? 'bg-[var(--kb-accent-soft)] text-[var(--kb-accent-text)] border-[var(--kb-border-strong)] font-medium'
-                : 'border-transparent hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)]'
-            }`}
-            title="切换查看 Markdown 源码"
+            className={showRaw ? 'text-accent-foreground border-primary/25 bg-accent' : ''}
           >
-            <Code2 className="w-4 h-4" strokeWidth={1.5} />
+            <Code2 strokeWidth={1.5} />
             <span className="hidden sm:inline">{showRaw ? '阅读' : '源码'}</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
-            onClick={() => void handleCopyMarkdown()}
-            className="w-8 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-            title="复制 Markdown"
-            aria-label="复制 Markdown"
-          >
-            {copied ? (
-              <Check className="w-4 h-4 text-[var(--kb-pos)]" strokeWidth={1.5} />
-            ) : (
-              <Copy className="w-4 h-4" strokeWidth={1.5} />
-            )}
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => void handleCopyMarkdown()}
+                aria-label="复制 Markdown"
+              >
+                {copied ? (
+                  <Check className="text-positive" strokeWidth={1.5} />
+                ) : (
+                  <Copy strokeWidth={1.5} />
+                )}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{copied ? '已复制' : '复制 Markdown'}</TooltipContent>
+          </Tooltip>
 
           {isSafeHttpUrl(doc.canonical_url) && (
-            <a
-              href={doc.canonical_url!}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-              title="打开原文链接"
-              aria-label="打开原文链接"
-            >
-              <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
-            </a>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon" asChild>
+                  <a
+                    href={doc.canonical_url!}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="打开原文链接"
+                  >
+                    <ExternalLink strokeWidth={1.5} />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>打开原文</TooltipContent>
+            </Tooltip>
           )}
 
-          <button
-            type="button"
-            onClick={() => void handleDelete()}
-            className="w-8 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--kb-neg-soft)] text-[var(--kb-muted)] hover:text-[var(--kb-neg)] transition-colors"
-            title="删除文档"
-            aria-label="删除文档"
-          >
-            <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-          </button>
+          <AlertDialog>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="hover:bg-[var(--kb-neg-soft)] hover:text-destructive"
+                    aria-label="删除文档"
+                  >
+                    <Trash2 strokeWidth={1.5} />
+                  </Button>
+                </AlertDialogTrigger>
+              </TooltipTrigger>
+              <TooltipContent>删除文档</TooltipContent>
+            </Tooltip>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>删除文档</AlertDialogTitle>
+                <AlertDialogDescription>
+                  确认删除《{doc.title}》及其本地 Vault 文件与附件？此操作无法撤销。
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>取消</AlertDialogCancel>
+                <AlertDialogAction destructive onClick={() => void handleDelete()}>
+                  确认删除
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </div>
       </div>
 
@@ -573,94 +633,88 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
       <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-8 sm:py-12">
         <div className="max-w-[720px] mx-auto space-y-8 kb-enter" key={doc.id}>
           {error && (
-            <div className="text-[13px] text-[var(--kb-neg)] bg-[var(--kb-neg-soft)] rounded-lg px-4 py-3">
+            <div className="text-[13px] text-destructive bg-[var(--kb-neg-soft)] rounded-lg px-4 py-3">
               {error}
             </div>
           )}
 
           {/* Archival Header */}
           <header className="space-y-4">
-            <div className="kb-mono kb-tabular text-xs text-[var(--kb-muted)] leading-relaxed break-all">
+            <div className="kb-mono kb-tabular text-xs text-muted-foreground leading-relaxed break-all">
               {indexMetaParts.join(' · ')}
             </div>
 
             {editingTitle ? (
               <form onSubmit={handleSaveTitle} className="flex items-center gap-2">
-                <input
+                <Input
                   autoFocus
                   value={titleDraft}
                   onChange={(e) => setTitleDraft(e.target.value)}
-                  className="flex-1 kb-serif text-xl sm:text-2xl font-semibold rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-accent)] px-3 py-2 focus:outline-none"
+                  className="flex-1 h-11 kb-serif text-xl sm:text-2xl font-semibold bg-background"
                 />
-                <button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="h-9 px-3 text-xs font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] disabled:opacity-50 transition-colors"
-                >
+                <Button type="submit" disabled={savingEdit}>
                   保存
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingTitle(false)}
-                  className="h-9 px-3 text-xs rounded-lg border border-[var(--kb-border)] text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] transition-colors"
-                >
+                </Button>
+                <Button type="button" variant="outline" onClick={() => setEditingTitle(false)}>
                   取消
-                </button>
+                </Button>
               </form>
             ) : (
               <div className="group flex items-start gap-3">
-                <h1 className="kb-serif text-2xl sm:text-[28px] font-semibold tracking-[-0.015em] leading-[1.32] [text-wrap:balance] flex-1 text-[var(--kb-text)]">
+                <h1 className="kb-serif text-2xl sm:text-[28px] font-semibold tracking-[-0.015em] leading-[1.32] [text-wrap:balance] flex-1 text-foreground">
                   {doc.title}
                 </h1>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTitleDraft(doc.title);
-                    setEditingTitle(true);
-                  }}
-                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[var(--kb-muted)] opacity-40 group-hover:opacity-100 hover:bg-[var(--kb-subtle)] hover:text-[var(--kb-text)] transition-[opacity,background-color,color] shrink-0"
-                  title="编辑标题"
-                  aria-label="编辑标题"
-                >
-                  <Pencil className="w-4 h-4" strokeWidth={1.5} />
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => {
+                        setTitleDraft(doc.title);
+                        setEditingTitle(true);
+                      }}
+                      className="opacity-45 group-hover:opacity-100 shrink-0"
+                      aria-label="编辑标题"
+                    >
+                      <Pencil strokeWidth={1.5} />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>编辑标题</TooltipContent>
+                </Tooltip>
               </div>
             )}
 
             {/* Quiet inline tags */}
             <div className="flex flex-wrap items-center gap-2">
               {doc.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[var(--kb-subtle)] text-xs text-[var(--kb-text-secondary)]"
-                >
+                <Badge key={tag} className="h-6 px-2 gap-1">
                   <span>#{tag}</span>
                   <button
                     type="button"
                     onClick={() => void handleRemoveTag(tag)}
                     aria-label={`移除标签 ${tag}`}
-                    className="text-[var(--kb-muted)] hover:text-[var(--kb-neg)] transition-colors"
+                    className="text-muted-foreground hover:text-destructive transition-colors"
                   >
                     <X className="w-3 h-3" strokeWidth={1.5} />
                   </button>
-                </span>
+                </Badge>
               ))}
               {addingTag ? (
                 <form onSubmit={handleAddTag} className="inline-flex items-center">
-                  <input
+                  <Input
                     autoFocus
                     value={newTag}
                     onChange={(e) => setNewTag(e.target.value)}
                     onBlur={() => !newTag && setAddingTag(false)}
                     placeholder="回车添加"
-                    className="h-6 text-xs px-2 w-28 rounded bg-[var(--kb-bg)] border border-[var(--kb-accent)] focus:outline-none"
+                    className="h-6 text-xs px-2 w-28 rounded bg-background"
                   />
                 </form>
               ) : (
                 <button
                   type="button"
                   onClick={() => setAddingTag(true)}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-dashed border-[var(--kb-border-strong)] text-xs text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-dashed border-border-strong text-xs text-muted-foreground hover:text-foreground hover:border-foreground/30 transition-colors"
                 >
                   <Plus className="w-3 h-3" strokeWidth={1.5} />
                   <span>标签</span>
@@ -670,20 +724,20 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
           </header>
 
           {showRaw ? (
-            <pre className="p-4 rounded-lg bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[13px] kb-mono whitespace-pre-wrap overflow-x-auto leading-[1.65] text-[var(--kb-text)]">
+            <pre className="p-4 rounded-lg bg-secondary border border-border text-[13px] kb-mono whitespace-pre-wrap overflow-x-auto leading-[1.65] text-foreground">
               {doc.raw_markdown}
             </pre>
           ) : (
             <>
               {/* Quiet Left-Ruled Summary & Key Points */}
               {(doc.summary || doc.key_points.length > 0) && (
-                <section className="border-l-2 border-[var(--kb-accent)] pl-4 py-1 space-y-2">
-                  <div className="text-xs font-medium text-[var(--kb-muted)]">摘要</div>
-                  <p className="text-[15px] leading-[1.7] text-[var(--kb-text-secondary)]">
+                <section className="border-l-2 border-primary pl-4 py-1 space-y-2">
+                  <div className="text-xs font-medium text-muted-foreground">摘要</div>
+                  <p className="text-[15px] leading-[1.7] text-text-secondary">
                     {doc.summary || '暂无摘要'}
                   </p>
                   {doc.key_points.length > 0 && (
-                    <ul className="space-y-1.5 pt-1 text-[14px] text-[var(--kb-text-secondary)] list-disc pl-5">
+                    <ul className="space-y-1.5 pt-1 text-[14px] text-text-secondary list-disc pl-5">
                       {doc.key_points.map((pt, idx) => (
                         <li key={idx} className="leading-[1.65]">
                           {pt}
@@ -695,32 +749,32 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
               )}
 
               {/* Full Rendered Archive (Reading Hero) */}
-              <section className="pt-8 border-t border-[var(--kb-border)] space-y-5">
+              <section className="pt-8 border-t border-border space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-                    <span className="text-xs font-medium text-[var(--kb-muted)] shrink-0">正文</span>
-                    <span className="kb-mono text-xs text-[var(--kb-muted)] truncate" title={doc.file_path}>
+                    <span className="text-xs font-medium text-muted-foreground shrink-0">正文</span>
+                    <span className="kb-mono text-xs text-muted-foreground truncate" title={doc.file_path}>
                       {doc.file_path}
                     </span>
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     {doc.assets.length > 0 && (
-                      <span className="text-xs text-[var(--kb-muted)] kb-tabular">
+                      <span className="text-xs text-muted-foreground kb-tabular">
                         {doc.assets.length} 个附件
                       </span>
                     )}
                     {!editingBody && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="outline"
+                        size="xs"
                         onClick={() => {
                           setBodyDraft(doc.body_markdown || '');
                           setEditingBody(true);
                         }}
-                        className="inline-flex items-center gap-1 h-7 px-2 text-xs rounded border border-[var(--kb-border)] bg-[var(--kb-subtle)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-text)] transition-colors"
                       >
-                        <Pencil className="w-3 h-3" strokeWidth={1.5} />
+                        <Pencil strokeWidth={1.5} />
                         <span>编辑</span>
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>
@@ -733,7 +787,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
                         href={`/api/assets/${encodeURIComponent(doc.id)}/${encodeURIComponent(asset)}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs kb-mono px-2.5 py-1 rounded bg-[var(--kb-subtle)] border border-[var(--kb-border)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-accent-text)] transition-colors max-w-full truncate"
+                        className="inline-flex items-center gap-1.5 text-xs kb-mono px-2.5 py-1 rounded-md bg-secondary border border-border text-text-secondary hover:text-accent-foreground hover:border-border-strong transition-colors max-w-full truncate"
                       >
                         <Paperclip className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
                         <span className="truncate">{asset}</span>
@@ -744,28 +798,19 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
 
                 {editingBody ? (
                   <div className="space-y-3">
-                    <textarea
+                    <Textarea
                       rows={18}
                       value={bodyDraft}
                       onChange={(e) => setBodyDraft(e.target.value)}
-                      className="w-full rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border-strong)] p-4 text-[13px] kb-mono leading-[1.65] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
+                      className="bg-background text-[13px] kb-mono resize-y"
                     />
                     <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingBody(false)}
-                        className="h-9 px-4 text-xs rounded-lg border border-[var(--kb-border)] text-[var(--kb-text-secondary)] hover:bg-[var(--kb-subtle)] transition-colors"
-                      >
+                      <Button variant="outline" size="sm" onClick={() => setEditingBody(false)}>
                         取消
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingEdit}
-                        onClick={() => void handleSaveBody()}
-                        className="h-9 px-4 text-xs font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] disabled:opacity-50 transition-colors"
-                      >
+                      </Button>
+                      <Button size="sm" disabled={savingEdit} onClick={() => void handleSaveBody()}>
                         {savingEdit ? '保存中' : '保存正文'}
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 ) : (
@@ -774,22 +819,12 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
                       remarkPlugins={[remarkGfm]}
                       components={{
                         a: ({ href, children, ...props }) => (
-                          <a
-                            {...props}
-                            href={href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
+                          <a {...props} href={href} target="_blank" rel="noopener noreferrer">
                             {children}
                           </a>
                         ),
                         img: ({ src, alt, ...props }) => (
-                          <img
-                            {...props}
-                            src={resolveAssetSrc(src)}
-                            alt={alt || ''}
-                            loading="lazy"
-                          />
+                          <img {...props} src={resolveAssetSrc(src)} alt={alt || ''} loading="lazy" />
                         ),
                       }}
                     >
@@ -803,42 +838,34 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
               <section
                 ref={notesSectionRef}
                 id="kb-notes-section"
-                className="pt-8 border-t border-[var(--kb-border)] space-y-3"
+                className="pt-8 border-t border-border space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs">
-                    <span className="font-medium text-[var(--kb-text)]">批注</span>
-                    <span className="text-[var(--kb-muted)]">重解析时保留</span>
-                    {notesDirty && (
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--kb-warn-soft)] text-[var(--kb-warn)]">
-                        未保存
-                      </span>
-                    )}
+                    <span className="font-medium text-foreground">批注</span>
+                    <span className="text-muted-foreground">重解析时保留</span>
+                    {notesDirty && <Badge variant="warning">未保存</Badge>}
                   </div>
                   <div className="flex items-center gap-2">
                     <kbd className="hidden sm:inline-flex kb-kbd">{SAVE_KEYCAP}</kbd>
-                    <button
-                      type="button"
+                    <Button
+                      variant={notesDirty ? 'default' : 'secondary'}
+                      size="sm"
                       onClick={() => void handleSaveNotes()}
                       disabled={savingNotes}
-                      className={`h-8 inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg border transition-colors disabled:opacity-50 ${
-                        notesDirty
-                          ? 'bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] border-transparent'
-                          : 'bg-[var(--kb-subtle)] border-[var(--kb-border)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-text)]'
-                      }`}
                     >
                       {savingNotes ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                        <Loader2 className="animate-spin" strokeWidth={1.5} />
                       ) : notesSaved ? (
-                        <Check className="w-3.5 h-3.5 text-[var(--kb-pos)]" strokeWidth={1.5} />
+                        <Check className={notesDirty ? '' : 'text-positive'} strokeWidth={1.5} />
                       ) : (
-                        <Save className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        <Save strokeWidth={1.5} />
                       )}
                       <span>{notesSaved ? '已保存' : '保存'}</span>
-                    </button>
+                    </Button>
                   </div>
                 </div>
-                <textarea
+                <Textarea
                   ref={notesInputRef}
                   rows={4}
                   value={notes}
@@ -860,7 +887,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
                     }
                   }}
                   placeholder="记录思考、待办或关联（支持 Markdown）"
-                  className="w-full rounded-lg bg-[var(--kb-bg)] border border-[var(--kb-border)] px-4 py-3 text-[14px] leading-[1.7] text-[var(--kb-text)] placeholder:text-[var(--kb-muted)] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
+                  className="bg-background"
                 />
               </section>
             </>

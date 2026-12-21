@@ -16,15 +16,44 @@ import {
   Loader2,
   Pencil,
   Plus,
-  Power,
   RefreshCw,
   Smartphone,
   Tags,
   Trash2,
-  X,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from './ui/alert-dialog';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from './ui/dialog';
+import { Input } from './ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from './ui/select';
+import { Switch } from './ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 interface SettingsModalProps {
   open: boolean;
@@ -117,17 +146,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
       setEditingProviderId(null);
     }
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -225,7 +243,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   };
 
   const handleDeleteProvider = async (p: ProviderPublicConfig) => {
-    if (!window.confirm(`确认删除渠道「${p.name}」？关联的任务路由将自动置空。`)) return;
     setError(null);
     try {
       await api.deleteProvider(p.id);
@@ -251,6 +268,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
 
   const handleMergeTags = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!mergeSource) {
+      setError('请选择源标签');
+      return;
+    }
     setError(null);
     try {
       const res = await api.mergeTags(mergeSource, mergeTarget);
@@ -299,178 +320,181 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const origin = window.location.origin;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="w-full sm:max-w-3xl max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[var(--kb-panel)] border border-[var(--kb-border-strong)] shadow-[var(--kb-shadow-float)] overflow-hidden kb-enter">
-        {/* Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-[var(--kb-border)]">
-          <div>
-            <h2 className="kb-serif text-base font-semibold text-[var(--kb-text)]">设置</h2>
-            <p className="text-xs text-[var(--kb-muted)] mt-1">
-              模型渠道、任务路由、标签治理与接入配置
-            </p>
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>设置</DialogTitle>
+          <DialogDescription>模型渠道、任务路由、标签治理与接入配置</DialogDescription>
+        </DialogHeader>
+
+        <Tabs
+          value={tab}
+          onValueChange={(v) => setTab(v as SettingsTab)}
+          className="flex flex-col min-h-0 flex-1"
+        >
+          <div className="shrink-0 px-5">
+            <TabsList variant="underline">
+              <TabsTrigger value="providers" variant="underline">
+                <Cpu className="w-4 h-4" strokeWidth={1.5} />
+                <span>模型渠道</span>
+              </TabsTrigger>
+              <TabsTrigger value="routes" variant="underline">
+                <GitMerge className="w-4 h-4" strokeWidth={1.5} />
+                <span>任务路由</span>
+              </TabsTrigger>
+              <TabsTrigger value="tags" variant="underline">
+                <Tags className="w-4 h-4" strokeWidth={1.5} />
+                <span>标签治理</span>
+              </TabsTrigger>
+              <TabsTrigger value="mobile" variant="underline">
+                <Smartphone className="w-4 h-4" strokeWidth={1.5} />
+                <span>接入与索引</span>
+              </TabsTrigger>
+            </TabsList>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭设置"
-            className="w-8 h-8 inline-flex items-center justify-center rounded-lg hover:bg-[var(--kb-subtle)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-          >
-            <X className="w-4 h-4" strokeWidth={1.5} />
-          </button>
-        </div>
 
-        {/* Tabs */}
-        <div className="shrink-0 flex items-center gap-2 px-5 border-b border-[var(--kb-border)] overflow-x-auto">
-          {[
-            { id: 'providers' as const, label: '模型渠道', icon: Cpu },
-            { id: 'routes' as const, label: '任务路由', icon: GitMerge },
-            { id: 'tags' as const, label: '标签治理', icon: Tags },
-            { id: 'mobile' as const, label: '接入与索引', icon: Smartphone },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`h-11 inline-flex items-center gap-2 px-3 text-[13px] font-medium border-b-2 transition-colors whitespace-nowrap ${
-                  active
-                    ? 'border-[var(--kb-accent)] text-[var(--kb-accent-text)]'
-                    : 'border-transparent text-[var(--kb-muted)] hover:text-[var(--kb-text)]'
-                }`}
-              >
-                <Icon className="w-4 h-4" strokeWidth={1.5} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+          <div className="flex-1 overflow-y-auto p-5 space-y-6">
+            {notice && (
+              <div className="text-[13px] text-positive bg-[var(--kb-pos-soft)] rounded-lg px-4 py-2 kb-tabular">
+                {notice}
+              </div>
+            )}
+            {error && (
+              <div className="text-[13px] text-destructive bg-[var(--kb-neg-soft)] rounded-lg px-4 py-2">
+                {error}
+              </div>
+            )}
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-6">
-          {notice && (
-            <div className="text-[13px] text-[var(--kb-pos)] bg-[var(--kb-pos-soft)] rounded-lg px-4 py-2 kb-tabular">
-              {notice}
-            </div>
-          )}
-          {error && (
-            <div className="text-[13px] text-[var(--kb-neg)] bg-[var(--kb-neg-soft)] rounded-lg px-4 py-2">
-              {error}
-            </div>
-          )}
-
-          {loading ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-[13px] text-[var(--kb-muted)]">
-              <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
-              <span>加载中</span>
-            </div>
-          ) : (
-            <>
-              {tab === 'providers' && (
-                <div className="space-y-6">
-                  {/* Existing Providers */}
-                  <div className="space-y-2">
-                    <h3 className="text-xs font-medium text-[var(--kb-muted)] kb-tabular">
+            {loading ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-[13px] text-muted-foreground">
+                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                <span>加载中</span>
+              </div>
+            ) : (
+              <>
+                <TabsContent value="providers" className="space-y-6">
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-medium text-muted-foreground kb-tabular">
                       已配置渠道（{providers.length}）
                     </h3>
                     {providers.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-[var(--kb-border-strong)] p-5 text-center text-[13px] text-[var(--kb-muted)]">
+                      <div className="rounded-xl border border-dashed border-border-strong p-5 text-center text-[13px] text-muted-foreground">
                         暂未配置外部模型渠道，当前使用内置本地规则生成基础摘要与标签。
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-2.5">
                         {providers.map((p) => (
                           <div
                             key={p.id}
-                            className={`rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                              p.enabled ? '' : 'opacity-60'
+                            className={`rounded-xl border border-border bg-background p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              p.enabled ? '' : 'opacity-65'
                             }`}
                           >
                             <div className="space-y-1 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-medium text-[14px] text-[var(--kb-text)]">{p.name}</span>
-                                <span className="text-xs kb-mono px-1.5 py-0.5 rounded bg-[var(--kb-subtle)] text-[var(--kb-text-secondary)]">
-                                  {p.type}
-                                </span>
-                                {!p.enabled && (
-                                  <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--kb-warn-soft)] text-[var(--kb-warn)]">
-                                    已禁用
-                                  </span>
-                                )}
+                                <span className="font-medium text-[14px] text-foreground">{p.name}</span>
+                                <Badge className="kb-mono">{p.type}</Badge>
+                                {!p.enabled && <Badge variant="warning">已禁用</Badge>}
                                 {p.default_model && (
-                                  <span className="text-xs kb-mono text-[var(--kb-accent-text)]">
+                                  <span className="text-xs kb-mono text-accent-foreground">
                                     {p.default_model}
                                   </span>
                                 )}
                               </div>
-                              <div className="text-xs text-[var(--kb-muted)] kb-mono kb-tabular truncate">
-                                {p.base_url} · Key {p.has_api_key ? p.api_key_masked : '未填写'} · {p.models_cache.length} 个模型
+                              <div className="text-xs text-muted-foreground kb-mono kb-tabular truncate">
+                                {p.base_url} · Key {p.has_api_key ? p.api_key_masked : '未填写'} ·{' '}
+                                {p.models_cache.length} 个模型
                               </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                              <button
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <Button
                                 type="button"
+                                variant="outline"
+                                size="sm"
                                 onClick={() => void handleTestProvider(p)}
                                 disabled={testingId === p.id}
-                                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-text)] hover:border-[var(--kb-border-strong)] disabled:opacity-50 transition-colors"
-                                title="测试连通性"
                               >
                                 {testingId === p.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                                  <Loader2 className="animate-spin" strokeWidth={1.5} />
                                 ) : (
-                                  <Zap className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                  <Zap strokeWidth={1.5} />
                                 )}
                                 <span>测试</span>
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
+                                variant="outline"
+                                size="sm"
                                 onClick={() => void handleFetchModels(p.id)}
                                 disabled={fetchingId === p.id}
-                                className="h-8 inline-flex items-center gap-1.5 px-3 text-xs rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] text-[var(--kb-text-secondary)] hover:text-[var(--kb-text)] hover:border-[var(--kb-border-strong)] disabled:opacity-50 transition-colors"
                               >
                                 <RefreshCw
-                                  className={`w-3.5 h-3.5 ${fetchingId === p.id ? 'animate-spin' : ''}`}
+                                  className={fetchingId === p.id ? 'animate-spin' : ''}
                                   strokeWidth={1.5}
                                 />
                                 <span>拉取</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleStartEditProvider(p)}
-                                className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-                                title="编辑渠道"
-                                aria-label="编辑渠道"
-                              >
-                                <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleProvider(p)}
-                                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] transition-colors ${
-                                  p.enabled
-                                    ? 'text-[var(--kb-pos)] hover:text-[var(--kb-warn)]'
-                                    : 'text-[var(--kb-muted)] hover:text-[var(--kb-pos)]'
-                                }`}
-                                title={p.enabled ? '禁用渠道' : '启用渠道'}
-                                aria-label={p.enabled ? '禁用渠道' : '启用渠道'}
-                              >
-                                <Power className="w-3.5 h-3.5" strokeWidth={1.5} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteProvider(p)}
-                                className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] text-[var(--kb-muted)] hover:text-[var(--kb-neg)] transition-colors"
-                                title="删除渠道"
-                                aria-label="删除渠道"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                              </button>
+                              </Button>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    onClick={() => handleStartEditProvider(p)}
+                                    aria-label="编辑渠道"
+                                  >
+                                    <Pencil strokeWidth={1.5} />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>编辑</TooltipContent>
+                              </Tooltip>
+                              <AlertDialog>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <AlertDialogTrigger asChild>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="icon"
+                                        className="hover:bg-[var(--kb-neg-soft)] hover:text-destructive hover:border-destructive/25"
+                                        aria-label="删除渠道"
+                                      >
+                                        <Trash2 strokeWidth={1.5} />
+                                      </Button>
+                                    </AlertDialogTrigger>
+                                  </TooltipTrigger>
+                                  <TooltipContent>删除</TooltipContent>
+                                </Tooltip>
+                                <AlertDialogContent>
+                                  <AlertDialogHeader>
+                                    <AlertDialogTitle>删除渠道</AlertDialogTitle>
+                                    <AlertDialogDescription>
+                                      确认删除「{p.name}」？关联的任务路由将自动置空。
+                                    </AlertDialogDescription>
+                                  </AlertDialogHeader>
+                                  <AlertDialogFooter>
+                                    <AlertDialogCancel>取消</AlertDialogCancel>
+                                    <AlertDialogAction
+                                      destructive
+                                      onClick={() => void handleDeleteProvider(p)}
+                                    >
+                                      确认删除
+                                    </AlertDialogAction>
+                                  </AlertDialogFooter>
+                                </AlertDialogContent>
+                              </AlertDialog>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="pl-1 inline-flex items-center">
+                                    <Switch
+                                      checked={p.enabled}
+                                      onCheckedChange={() => void handleToggleProvider(p)}
+                                      aria-label={p.enabled ? '禁用渠道' : '启用渠道'}
+                                    />
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent>{p.enabled ? '已启用' : '已禁用'}</TooltipContent>
+                              </Tooltip>
                             </div>
                           </div>
                         ))}
@@ -481,10 +505,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                   {/* Add / Edit Provider Form */}
                   <form
                     onSubmit={handleAddProvider}
-                    className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-4"
+                    className="rounded-xl border border-border bg-background p-4 space-y-4"
                   >
                     <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-medium text-[var(--kb-muted)] flex items-center gap-1.5">
+                      <h3 className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
                         {editingProviderId ? (
                           <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
                         ) : (
@@ -493,92 +517,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         <span>{editingProviderId ? '编辑渠道' : '新增渠道'}</span>
                       </h3>
                       {editingProviderId && (
-                        <button
-                          type="button"
-                          onClick={resetProviderForm}
-                          className="text-xs text-[var(--kb-muted)] hover:text-[var(--kb-text)] transition-colors"
-                        >
+                        <Button type="button" variant="link" size="xs" onClick={resetProviderForm}>
                           取消编辑
-                        </button>
+                        </Button>
                       )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs text-[var(--kb-muted)] mb-1">渠道名称</label>
-                        <input
+                      <div className="space-y-1.5">
+                        <label className="block text-xs text-muted-foreground">渠道名称</label>
+                        <Input
                           required
                           value={pName}
                           onChange={(e) => setPName(e.target.value)}
                           placeholder="DeepSeek / OpenRouter / Gemini"
-                          className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-[13px] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
                         />
                       </div>
-                      <div>
-                        <label className="block text-xs text-[var(--kb-muted)] mb-1">协议类型</label>
-                        <select
+                      <div className="space-y-1.5">
+                        <label className="block text-xs text-muted-foreground">协议类型</label>
+                        <Select
                           value={pType}
-                          onChange={(e) => {
-                            const next = e.target.value as ProviderType;
+                          onValueChange={(v) => {
+                            const next = v as ProviderType;
                             setPType(next);
                             setPBaseUrl(defaultBaseUrl(next));
                           }}
-                          className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-[13px] focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
                         >
-                          <option value="openai-compatible">OpenAI 兼容</option>
-                          <option value="gemini">Google Gemini</option>
-                          <option value="anthropic">Anthropic Claude</option>
-                          <option value="ollama">Ollama 本地</option>
-                        </select>
+                          <SelectTrigger className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="openai-compatible">OpenAI 兼容</SelectItem>
+                            <SelectItem value="gemini">Google Gemini</SelectItem>
+                            <SelectItem value="anthropic">Anthropic Claude</SelectItem>
+                            <SelectItem value="ollama">Ollama 本地</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
-                      <div>
-                        <label className="block text-xs text-[var(--kb-muted)] mb-1">API Base URL</label>
-                        <input
+                      <div className="space-y-1.5">
+                        <label className="block text-xs text-muted-foreground">API Base URL</label>
+                        <Input
                           required
                           value={pBaseUrl}
                           onChange={(e) => setPBaseUrl(e.target.value)}
-                          className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-[13px] kb-mono focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
+                          className="kb-mono"
                         />
                       </div>
-                      <div>
-                        <label className="block text-xs text-[var(--kb-muted)] mb-1">
+                      <div className="space-y-1.5">
+                        <label className="block text-xs text-muted-foreground">
                           API Key
-                          {editingProviderId ? '（留空保持不变）' : pType === 'ollama' ? '（可留空）' : ''}
+                          {editingProviderId
+                            ? '（留空保持不变）'
+                            : pType === 'ollama'
+                              ? '（可留空）'
+                              : ''}
                         </label>
-                        <input
+                        <Input
                           type="password"
                           value={pApiKey}
                           onChange={(e) => setPApiKey(e.target.value)}
                           placeholder="sk-..."
-                          className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-[13px] kb-mono focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
+                          className="kb-mono"
                         />
                       </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs text-[var(--kb-muted)] mb-1">
+                      <div className="sm:col-span-2 space-y-1.5">
+                        <label className="block text-xs text-muted-foreground">
                           默认模型 ID（保存后也可点击「拉取」获取）
                         </label>
-                        <input
+                        <Input
                           value={pDefaultModel}
                           onChange={(e) => setPDefaultModel(e.target.value)}
                           placeholder="deepseek-chat / gpt-4o-mini / gemini-2.5-flash"
-                          className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-[13px] kb-mono focus:outline-none focus:border-[var(--kb-accent)] transition-colors"
+                          className="kb-mono"
                         />
                       </div>
                     </div>
                     <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        className="h-9 px-4 text-[13px] font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] transition-colors"
-                      >
-                        保存渠道
-                      </button>
+                      <Button type="submit">保存渠道</Button>
                     </div>
                   </form>
-                </div>
-              )}
+                </TabsContent>
 
-              {tab === 'routes' && (
-                <div className="space-y-4">
-                  <p className="text-[13px] text-[var(--kb-muted)]">
+                <TabsContent value="routes" className="space-y-4">
+                  <p className="text-[13px] text-muted-foreground">
                     按任务分别指定模型，例如用更轻量模型做打标、长上下文模型做摘要。
                   </p>
                   <div className="space-y-3">
@@ -591,27 +611,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                       return (
                         <div
                           key={route.role}
-                          className={`rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-3 ${
+                          className={`rounded-xl border border-border bg-background p-4 space-y-3 ${
                             isReserved ? 'opacity-65' : ''
                           }`}
                         >
                           <div>
-                            <div className="text-[14px] font-medium flex items-center gap-2 text-[var(--kb-text)]">
+                            <div className="text-[14px] font-medium flex items-center gap-2 text-foreground">
                               <span>{meta.title}</span>
-                              {isReserved && (
-                                <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--kb-subtle)] text-[var(--kb-muted)]">
-                                  预留
-                                </span>
-                              )}
+                              {isReserved && <Badge>预留</Badge>}
                             </div>
-                            <div className="text-xs text-[var(--kb-muted)] mt-1">{meta.desc}</div>
+                            <div className="text-xs text-muted-foreground mt-1">{meta.desc}</div>
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <select
+                            <Select
                               disabled={isReserved}
-                              value={route.provider_id || ''}
-                              onChange={(e) => {
-                                const pid = e.target.value || null;
+                              value={route.provider_id || '__none__'}
+                              onValueChange={(v) => {
+                                const pid = v === '__none__' ? null : v;
                                 const p = providers.find((x) => x.id === pid);
                                 setRoutes((prev) =>
                                   prev.map((r) =>
@@ -619,40 +635,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                                       ? {
                                           ...r,
                                           provider_id: pid,
-                                          model: pid ? p?.default_model || p?.models_cache[0] || '' : null,
+                                          model: pid
+                                            ? p?.default_model || p?.models_cache[0] || ''
+                                            : null,
                                         }
                                       : r
                                   )
                                 );
                               }}
-                              className="h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs focus:outline-none focus:border-[var(--kb-accent)] disabled:cursor-not-allowed"
                             >
-                              <option value="">
-                                {route.role === 'vision_model' ? '不启用' : '默认回退'}
-                              </option>
-                              {providers
-                                .filter((p) => p.enabled || p.id === route.provider_id)
-                                .map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name} ({p.type}){p.enabled ? '' : ' [已禁用]'}
-                                  </option>
-                                ))}
-                            </select>
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="__none__">
+                                  {route.role === 'vision_model' ? '不启用' : '默认回退'}
+                                </SelectItem>
+                                {providers
+                                  .filter((p) => p.enabled || p.id === route.provider_id)
+                                  .map((p) => (
+                                    <SelectItem key={p.id} value={p.id}>
+                                      {p.name} ({p.type}){p.enabled ? '' : ' [已禁用]'}
+                                    </SelectItem>
+                                  ))}
+                              </SelectContent>
+                            </Select>
 
                             <div>
-                              <input
+                              <Input
                                 disabled={isReserved || !route.provider_id}
                                 list={modelOptions.length > 0 ? datalistId : undefined}
                                 value={route.model || ''}
                                 onChange={(e) =>
                                   setRoutes((prev) =>
                                     prev.map((r) =>
-                                      r.role === route.role ? { ...r, model: e.target.value || null } : r
+                                      r.role === route.role
+                                        ? { ...r, model: e.target.value || null }
+                                        : r
                                     )
                                   )
                                 }
                                 placeholder={modelOptions.length > 0 ? '搜索或选择模型 ID' : '模型 ID'}
-                                className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs kb-mono focus:outline-none focus:border-[var(--kb-accent)] disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="text-xs kb-mono"
                               />
                               {modelOptions.length > 0 && (
                                 <datalist id={datalistId}>
@@ -668,131 +692,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                     })}
                   </div>
                   <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveRoutes()}
-                      className="h-9 px-4 text-[13px] font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] transition-colors"
-                    >
-                      保存路由
-                    </button>
+                    <Button onClick={() => void handleSaveRoutes()}>保存路由</Button>
                   </div>
-                </div>
-              )}
+                </TabsContent>
 
-              {tab === 'tags' && (
-                <div className="space-y-6">
+                <TabsContent value="tags" className="space-y-6">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <form
                       onSubmit={handleMergeTags}
-                      className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-3"
+                      className="rounded-xl border border-border bg-background p-4 space-y-3"
                     >
-                      <h4 className="text-[13px] font-medium text-[var(--kb-text)]">合并标签</h4>
-                      <p className="text-xs text-[var(--kb-muted)] leading-relaxed">
+                      <h4 className="text-[13px] font-medium text-foreground">合并标签</h4>
+                      <p className="text-xs text-muted-foreground leading-relaxed">
                         将源标签迁移至目标标签，并自动建立同义词映射。
                       </p>
-                      <select
-                        required
-                        value={mergeSource}
-                        onChange={(e) => setMergeSource(e.target.value)}
-                        className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs focus:outline-none focus:border-[var(--kb-accent)]"
+                      <Select
+                        value={mergeSource || '__empty__'}
+                        onValueChange={(v) => setMergeSource(v === '__empty__' ? '' : v)}
                       >
-                        <option value="">选择源标签</option>
-                        {tags.map((t) => (
-                          <option key={t.id} value={t.name}>
-                            {t.name} ({t.doc_count})
-                          </option>
-                        ))}
-                      </select>
-                      <input
+                        <SelectTrigger className="w-full">
+                          <SelectValue placeholder="选择源标签" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__empty__">选择源标签</SelectItem>
+                          {tags.map((t) => (
+                            <SelectItem key={t.id} value={t.name}>
+                              {t.name} ({t.doc_count})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Input
                         required
                         value={mergeTarget}
                         onChange={(e) => setMergeTarget(e.target.value)}
                         placeholder="目标标签，例如 LLM"
-                        className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs focus:outline-none focus:border-[var(--kb-accent)]"
                       />
-                      <button
-                        type="submit"
-                        className="w-full h-9 text-xs font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] transition-colors"
-                      >
+                      <Button type="submit" className="w-full">
                         合并并同步 Vault
-                      </button>
+                      </Button>
                     </form>
 
                     <form
                       onSubmit={handleAddAlias}
-                      className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-3"
+                      className="rounded-xl border border-border bg-background p-4 space-y-3"
                     >
-                      <h4 className="text-[13px] font-medium text-[var(--kb-text)]">同义词映射</h4>
-                      <p className="text-xs text-[var(--kb-muted)] leading-relaxed">
+                      <h4 className="text-[13px] font-medium text-foreground">同义词映射</h4>
+                      <p className="text-xs text-muted-foreground leading-relaxed">
                         将常见别名自动归一化到标准标签（如「大语言模型」→「LLM」）。
                       </p>
-                      <input
+                      <Input
                         required
                         value={aliasInput}
                         onChange={(e) => setAliasInput(e.target.value)}
                         placeholder="同义词"
-                        className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs focus:outline-none focus:border-[var(--kb-accent)]"
                       />
-                      <input
+                      <Input
                         required
                         value={aliasTarget}
                         onChange={(e) => setAliasTarget(e.target.value)}
                         placeholder="标准标签"
-                        className="w-full h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs focus:outline-none focus:border-[var(--kb-accent)]"
                       />
-                      <button
-                        type="submit"
-                        className="w-full h-9 text-xs font-medium rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] text-[var(--kb-text)] hover:bg-[var(--kb-subtle)] transition-colors"
-                      >
+                      <Button type="submit" variant="outline" className="w-full">
                         添加规则
-                      </button>
+                      </Button>
                     </form>
                   </div>
 
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-medium text-[var(--kb-muted)] kb-tabular">
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-medium text-muted-foreground kb-tabular">
                       受控词表（{tags.length}）
                     </h4>
                     <div className="flex flex-wrap gap-2">
                       {tags.map((t) => (
-                        <div
-                          key={t.id}
-                          className="text-xs px-2.5 py-1 rounded bg-[var(--kb-bg)] border border-[var(--kb-border)] flex items-center gap-1.5"
-                        >
-                          <span className="text-[var(--kb-text)]">#{t.name}</span>
-                          <span className="text-[var(--kb-muted)] kb-mono kb-tabular">{t.doc_count}</span>
+                        <Badge key={t.id} className="px-2.5 py-1 bg-background">
+                          <span className="text-foreground">#{t.name}</span>
+                          <span className="text-muted-foreground kb-mono kb-tabular">{t.doc_count}</span>
                           {t.aliases.length > 0 && (
-                            <span className="text-[var(--kb-accent-text)]">
-                              ← {t.aliases.join(', ')}
-                            </span>
+                            <span className="text-accent-foreground">← {t.aliases.join(', ')}</span>
                           )}
-                        </div>
+                        </Badge>
                       ))}
                     </div>
                   </div>
-                </div>
-              )}
+                </TabsContent>
 
-              {tab === 'mobile' && (
-                <div className="space-y-4">
-                  {/* Session Auth */}
-                  <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-3">
-                    <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--kb-text)]">
-                      <KeyRound className="w-4 h-4 text-[var(--kb-muted)]" strokeWidth={1.5} />
+                <TabsContent value="mobile" className="space-y-4">
+                  <div className="rounded-xl border border-border bg-background p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+                      <KeyRound className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
                       <span>访问会话鉴权</span>
                     </div>
-                    <p className="text-xs text-[var(--kb-muted)] leading-relaxed">
+                    <p className="text-xs text-muted-foreground leading-relaxed">
                       服务端配置 <code className="kb-mono">KB_API_TOKEN</code> 后，验证将建立 HttpOnly 会话 Cookie，不在 localStorage 存储明文密钥。
                     </p>
                     <div className="flex gap-2">
-                      <input
+                      <Input
                         type="password"
                         value={apiToken}
                         onChange={(e) => setApiToken(e.target.value)}
                         placeholder="KB_API_TOKEN"
-                        className="flex-1 h-9 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 text-xs kb-mono focus:outline-none focus:border-[var(--kb-accent)]"
+                        className="flex-1 kb-mono"
                       />
-                      <button
+                      <Button
                         type="button"
                         onClick={async () => {
                           setError(null);
@@ -811,91 +813,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                             setError(err?.message || 'Token 验证失败');
                           }
                         }}
-                        className="h-9 px-4 text-xs font-medium rounded-lg bg-[var(--kb-accent)] hover:bg-[var(--kb-accent-hover)] text-[var(--kb-accent-ink)] transition-colors shrink-0"
                       >
                         {apiToken.trim() ? '验证登录' : '退出会话'}
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
-                  {/* Mobile Shortcut & PWA */}
-                  <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-2.5">
-                    <h4 className="text-[13px] font-medium text-[var(--kb-text)]">
+                  <div className="rounded-xl border border-border bg-background p-4 space-y-2.5">
+                    <h4 className="text-[13px] font-medium text-foreground">
                       手机端采集（iOS 快捷指令 / Android PWA）
                     </h4>
-                    <ul className="text-xs text-[var(--kb-muted)] space-y-1.5 list-disc pl-4 leading-relaxed">
+                    <ul className="text-xs text-muted-foreground space-y-1.5 list-disc pl-4 leading-relaxed">
                       <li>
-                        <strong className="font-medium text-[var(--kb-text-secondary)]">Android</strong>：在 Chrome 添加到主屏幕，即可从系统分享菜单直接发送到 Personal KB。
+                        <strong className="font-medium text-text-secondary">Android</strong>：在 Chrome 添加到主屏幕，即可从系统分享菜单直接发送到 Personal KB。
                       </li>
                       <li>
-                        <strong className="font-medium text-[var(--kb-text-secondary)]">iOS 快捷指令</strong>：新建快捷指令并勾选在共享表单中显示，向以下端点发送 <code className="kb-mono">POST</code> JSON <code className="kb-mono">{`{"input": 快捷指令输入}`}</code>；开启鉴权时添加请求头 <code className="kb-mono">Authorization: Bearer &lt;KB_API_TOKEN&gt;</code>。
+                        <strong className="font-medium text-text-secondary">iOS 快捷指令</strong>：新建快捷指令并勾选在共享表单中显示，向以下端点发送 <code className="kb-mono">POST</code> JSON <code className="kb-mono">{`{"input": 快捷指令输入}`}</code>；开启鉴权时添加请求头 <code className="kb-mono">Authorization: Bearer &lt;KB_API_TOKEN&gt;</code>。
                       </li>
                     </ul>
-                    <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 kb-mono text-xs">
-                      <span className="truncate text-[var(--kb-text-secondary)]">{`${origin}/api/ingest/url`}</span>
-                      <button
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-card border border-border px-3 py-2 kb-mono text-xs">
+                      <span className="truncate text-text-secondary">{`${origin}/api/ingest/url`}</span>
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="text-accent-foreground shrink-0"
                         onClick={() => void copyText('ingest', `${origin}/api/ingest/url`)}
-                        className="shrink-0 text-[var(--kb-accent-text)] inline-flex items-center gap-1 hover:underline"
                       >
                         {copiedKey === 'ingest' ? (
-                          <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <Check strokeWidth={1.5} />
                         ) : (
-                          <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <Copy strokeWidth={1.5} />
                         )}
                         <span>{copiedKey === 'ingest' ? '已复制' : '复制'}</span>
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
-                  {/* MCP Server */}
-                  <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 space-y-2.5">
-                    <h4 className="text-[13px] font-medium text-[var(--kb-text)]">MCP Server 端点</h4>
-                    <p className="text-xs text-[var(--kb-muted)] leading-relaxed">
+                  <div className="rounded-xl border border-border bg-background p-4 space-y-2.5">
+                    <h4 className="text-[13px] font-medium text-foreground">MCP Server 端点</h4>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
                       提供 <code className="kb-mono">search_knowledge</code>、<code className="kb-mono">get_document</code>、<code className="kb-mono">list_tags</code>、<code className="kb-mono">ingest_url</code>、<code className="kb-mono">ingest_text</code>、<code className="kb-mono">get_job_status</code>、<code className="kb-mono">save_notes</code> 工具。
                     </p>
-                    <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--kb-panel)] border border-[var(--kb-border)] px-3 py-2 kb-mono text-xs">
-                      <span className="truncate text-[var(--kb-text-secondary)]">{`${origin}/mcp`}</span>
-                      <button
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-card border border-border px-3 py-2 kb-mono text-xs">
+                      <span className="truncate text-text-secondary">{`${origin}/mcp`}</span>
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="text-accent-foreground shrink-0"
                         onClick={() => void copyText('mcp', `${origin}/mcp`)}
-                        className="shrink-0 text-[var(--kb-accent-text)] inline-flex items-center gap-1 hover:underline"
                       >
                         {copiedKey === 'mcp' ? (
-                          <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <Check strokeWidth={1.5} />
                         ) : (
-                          <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          <Copy strokeWidth={1.5} />
                         )}
                         <span>{copiedKey === 'mcp' ? '已复制' : '复制'}</span>
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
-                  {/* Vault Reindex */}
-                  <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-bg)] p-4 flex items-center justify-between gap-4">
+                  <div className="rounded-xl border border-border bg-background p-4 flex items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <div className="text-[13px] font-medium flex items-center gap-2 text-[var(--kb-text)]">
-                        <Database className="w-4 h-4 text-[var(--kb-muted)]" strokeWidth={1.5} />
+                      <div className="text-[13px] font-medium flex items-center gap-2 text-foreground">
+                        <Database className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
                         <span>重建 SQLite 索引</span>
                       </div>
-                      <p className="text-xs text-[var(--kb-muted)]">
+                      <p className="text-xs text-muted-foreground">
                         在 Obsidian 等编辑器手动修改 vault/docs/ 文件后重新同步索引。
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleReindex()}
-                      className="shrink-0 h-9 px-4 text-xs font-medium rounded-lg border border-[var(--kb-border)] bg-[var(--kb-panel)] text-[var(--kb-text)] hover:bg-[var(--kb-subtle)] transition-colors"
-                    >
+                    <Button type="button" variant="outline" onClick={() => void handleReindex()}>
                       重建
-                    </button>
+                    </Button>
                   </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+                </TabsContent>
+              </>
+            )}
+          </div>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
   );
 };

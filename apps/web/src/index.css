@@ -1,33 +1,69 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 @import "@fontsource-variable/noto-sans-sc";
 @import "@fontsource-variable/noto-serif-sc";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme inline {
+  --color-rail: var(--kb-rail);
+  --color-background: var(--kb-bg);
+  --color-card: var(--kb-panel);
+  --color-card-foreground: var(--kb-text);
+  --color-popover: var(--kb-popover);
+  --color-popover-foreground: var(--kb-text);
+  --color-secondary: var(--kb-subtle);
+  --color-secondary-foreground: var(--kb-text);
+  --color-muted: var(--kb-subtle);
+  --color-muted-foreground: var(--kb-muted);
+  --color-foreground: var(--kb-text);
+  --color-text-secondary: var(--kb-text-secondary);
+  --color-primary: var(--kb-accent);
+  --color-primary-hover: var(--kb-accent-hover);
+  --color-primary-foreground: var(--kb-accent-ink);
+  --color-accent: var(--kb-accent-soft);
+  --color-accent-foreground: var(--kb-accent-text);
+  --color-positive: var(--kb-pos);
+  --color-warning: var(--kb-warn);
+  --color-destructive: var(--kb-neg);
+  --color-border: var(--kb-border);
+  --color-border-strong: var(--kb-border-strong);
+  --color-input: var(--kb-border-strong);
+  --color-ring: var(--kb-accent);
+  --font-sans: var(--kb-font-sans);
+  --font-serif: var(--kb-font-serif);
+  --font-mono: var(--kb-font-mono);
+  --shadow-float: var(--kb-shadow-float);
+  --shadow-surface: var(--kb-shadow-sm);
+}
+
 @layer base {
   :root {
     color-scheme: light;
-    --kb-rail: #f2eee7;
-    --kb-bg: #f7f4ee;
-    --kb-panel: #fdfbf7;
-    --kb-subtle: #efe9df;
-    --kb-border: rgba(31, 27, 22, 0.09);
-    --kb-border-strong: rgba(31, 27, 22, 0.16);
-    --kb-text: #1f1b16;
-    --kb-text-secondary: #574f45;
-    --kb-muted: #6f665a;
-    --kb-accent: #2d5a4c;
-    --kb-accent-hover: #23473c;
-    --kb-accent-ink: #fdfbf7;
-    --kb-accent-soft: rgba(45, 90, 76, 0.09);
-    --kb-accent-text: #254d40;
-    --kb-pos: #1d6b47;
-    --kb-pos-soft: rgba(29, 107, 71, 0.09);
-    --kb-neg: #b43b30;
-    --kb-neg-soft: rgba(180, 59, 48, 0.09);
+    --kb-rail: #f3f1ee;
+    --kb-bg: #f8f6f3;
+    --kb-panel: #ffffff;
+    --kb-popover: #ffffff;
+    --kb-subtle: #ebe7e1;
+    --kb-border: rgba(31, 28, 24, 0.09);
+    --kb-border-strong: rgba(31, 28, 24, 0.15);
+    --kb-text: #1f1c18;
+    --kb-text-secondary: #575049;
+    --kb-muted: #6e655c;
+    --kb-accent: #b84f36;
+    --kb-accent-hover: #a0422c;
+    --kb-accent-ink: #fffaf7;
+    --kb-accent-soft: rgba(184, 79, 54, 0.09);
+    --kb-accent-text: #9f422c;
+    --kb-pos: #256e4b;
+    --kb-pos-soft: rgba(37, 110, 75, 0.09);
+    --kb-neg: #a62d38;
+    --kb-neg-soft: rgba(166, 45, 56, 0.09);
     --kb-warn: #946016;
     --kb-warn-soft: rgba(148, 96, 22, 0.1);
-    --kb-shadow-sm: 0 1px 2px rgba(31, 27, 22, 0.05);
-    --kb-shadow-float: 0 10px 28px rgba(31, 27, 22, 0.08);
+    --kb-shadow-sm: 0 1px 2px rgba(31, 28, 24, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    --kb-shadow-float: 0 14px 36px rgba(31, 28, 24, 0.09), 0 2px 6px rgba(31, 28, 24, 0.04);
+    --kb-scrollbar: rgba(31, 28, 24, 0.16);
+    --kb-scrollbar-hover: rgba(31, 28, 24, 0.28);
     --kb-ease: cubic-bezier(0.22, 1, 0.36, 1);
     --kb-font-sans: "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --kb-font-serif: "Noto Serif SC Variable", "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
@@ -36,28 +72,35 @@
 
   .dark {
     color-scheme: dark;
-    --kb-rail: #11100e;
-    --kb-bg: #141311;
-    --kb-panel: #1b1917;
-    --kb-subtle: #24211e;
-    --kb-border: rgba(239, 233, 222, 0.09);
-    --kb-border-strong: rgba(239, 233, 222, 0.16);
-    --kb-text: #efe9de;
-    --kb-text-secondary: #b8b0a4;
-    --kb-muted: #938b7f;
-    --kb-accent: #6fa692;
-    --kb-accent-hover: #83b6a3;
-    --kb-accent-ink: #101714;
-    --kb-accent-soft: rgba(111, 166, 146, 0.12);
-    --kb-accent-text: #86ba9f;
+    --kb-rail: #131110;
+    --kb-bg: #181614;
+    --kb-panel: #201d1a;
+    --kb-popover: #24211e;
+    --kb-subtle: #2a2623;
+    --kb-border: rgba(242, 238, 232, 0.09);
+    --kb-border-strong: rgba(242, 238, 232, 0.15);
+    --kb-text: #f2eee8;
+    --kb-text-secondary: #b6ada3;
+    --kb-muted: #91887e;
+    --kb-accent: #de7d64;
+    --kb-accent-hover: #e68e77;
+    --kb-accent-ink: #1b110d;
+    --kb-accent-soft: rgba(222, 125, 100, 0.14);
+    --kb-accent-text: #e6907a;
     --kb-pos: #6ab58b;
     --kb-pos-soft: rgba(106, 181, 139, 0.12);
-    --kb-neg: #de7a70;
-    --kb-neg-soft: rgba(222, 122, 112, 0.12);
+    --kb-neg: #e06c75;
+    --kb-neg-soft: rgba(224, 108, 117, 0.12);
     --kb-warn: #d6a45b;
     --kb-warn-soft: rgba(214, 164, 91, 0.12);
-    --kb-shadow-sm: inset 0 1px 0 rgba(239, 233, 222, 0.06);
-    --kb-shadow-float: 0 16px 36px rgba(0, 0, 0, 0.45);
+    --kb-shadow-sm: inset 0 1px 0 rgba(242, 238, 232, 0.07), 0 1px 2px rgba(0, 0, 0, 0.22);
+    --kb-shadow-float: 0 18px 40px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.25);
+    --kb-scrollbar: rgba(242, 238, 232, 0.15);
+    --kb-scrollbar-hover: rgba(242, 238, 232, 0.26);
+  }
+
+  * {
+    border-color: var(--kb-border);
   }
 
   html,
@@ -85,6 +128,32 @@
   :focus-visible {
     outline: 2px solid var(--kb-accent);
     outline-offset: 2px;
+  }
+
+  /* Quiet theme-matched thin scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--kb-scrollbar) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--kb-scrollbar);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--kb-scrollbar-hover);
   }
 }
 
@@ -117,16 +186,17 @@
   letter-spacing: 0.01em;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 -1px 0 var(--kb-border);
 }
 
 .kb-enter {
-  animation: kb-fade-rise 280ms var(--kb-ease) both;
+  animation: kb-fade-rise 260ms var(--kb-ease) both;
 }
 
 @keyframes kb-fade-rise {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
