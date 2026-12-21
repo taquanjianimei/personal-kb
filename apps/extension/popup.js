@@ -4,6 +4,8 @@ const serverUrlEl = document.getElementById('serverUrl');
 const apiTokenEl = document.getElementById('apiToken');
 const tagsEl = document.getElementById('tags');
 const categoryEl = document.getElementById('category');
+const selectionOnlyEl = document.getElementById('selectionOnly');
+const forceUpdateEl = document.getElementById('forceUpdate');
 const pagePreviewEl = document.getElementById('pagePreview');
 const statusBoxEl = document.getElementById('statusBox');
 const clipBtn = document.getElementById('clipBtn');
@@ -14,11 +16,25 @@ function showStatus(text, isError = false) {
   statusBoxEl.className = 'status ' + (isError ? 'err' : 'ok');
 }
 
+function isLocalHostInput(hostPort) {
+  const host = hostPort.split('/')[0].replace(/^\[|\]$/g, '').split(':')[0].toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.startsWith('192.168.') ||
+    host.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    host.endsWith('.local')
+  );
+}
+
 function normalizeServerBase(raw) {
   let v = (raw || '').trim();
   if (!v) return DEFAULT_SERVER;
   if (!/^https?:\/\//i.test(v)) {
-    v = ('http' + '://') + v;
+    v = (isLocalHostInput(v) ? 'http://' : 'https://') + v;
   }
   return v.replace(/\/+$/, '');
 }
@@ -44,23 +60,107 @@ saveCfgBtn.addEventListener('click', async () => {
   showStatus('配置已保存到本地扩展存储');
 });
 
-function extractPageInTab() {
+function extractPageInTab(preferSelection) {
   const url = window.location.href;
   const host = window.location.hostname.toLowerCase();
 
-  // Platform-aware main container selectors for cleaner extraction
+  const imgSet = new Set();
+  const addImgUrl = (src, minWidthOk = true) => {
+    if (src && /^https?:\/\//i.test(src) && minWidthOk) {
+      imgSet.add(src);
+    }
+  };
+  const collectImgs = (container) => {
+    if (!container) return;
+    container.querySelectorAll('img').forEach((img) => {
+      const src =
+        img.getAttribute('data-original') ||
+        img.getAttribute('data-actualsrc') ||
+        img.getAttribute('data-src') ||
+        img.currentSrc ||
+        img.getAttribute('src') ||
+        '';
+      addImgUrl(src, img.naturalWidth === 0 || img.naturalWidth > 120);
+    });
+    // Also check background-image slides (common on Xiaohongshu galleries)
+    container.querySelectorAll('[style*="background-image"]').forEach((el) => {
+      const style = el.getAttribute('style') || '';
+      const m = style.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
+      if (m) addImgUrl(m[1], true);
+    });
+  };
+
+  const title =
+    document.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+    document.querySelector('h1')?.textContent?.trim() ||
+    document.title;
+
+  const author =
+    document.querySelector('meta[name="author"]')?.getAttribute('content') ||
+    document.querySelector('#js_name')?.textContent?.trim() ||
+    document.querySelector('.AuthorInfo-name')?.textContent?.trim() ||
+    document.querySelector('.username')?.textContent?.trim() ||
+    null;
+
+  // 1. Optional selection-first clipping
+  if (preferSelection) {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && sel.toString().trim().length > 20) {
+      const wrapper = document.createElement('div');
+      for (let i = 0; i < sel.rangeCount; i += 1) {
+        wrapper.appendChild(sel.getRangeAt(i).cloneContents());
+      }
+      collectImgs(wrapper);
+      return {
+        url,
+        title: (title || '').trim(),
+        author,
+        html: wrapper.innerHTML.slice(0, 500000),
+        text: sel.toString().trim(),
+        images: Array.from(imgSet).slice(0, 20),
+      };
+    }
+  }
+
+  // 2. X / Twitter thread extraction (gather consecutive tweets on the page)
+  if (host === 'x.com' || host.endsWith('.x.com') || host.includes('twitter.com')) {
+    const tweets = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+    if (tweets.length > 0) {
+      const handleMatch = window.location.pathname.match(/^\/([^/]+)\/status\//);
+      const primaryHandle = handleMatch ? handleMatch[1].toLowerCase() : null;
+      const parts = [];
+      const texts = [];
+      for (const tw of tweets.slice(0, 12)) {
+        if (primaryHandle) {
+          const authorLink = tw.querySelector('a[href^="/"]')?.getAttribute('href')?.toLowerCase() || '';
+          if (authorLink && !authorLink.startsWith(`/${primaryHandle}`)) continue;
+        }
+        collectImgs(tw);
+        parts.push(`<article>${tw.innerHTML}</article>`);
+        texts.push((tw.innerText || '').trim());
+      }
+      if (parts.length > 0) {
+        return {
+          url,
+          title: (title || '').trim(),
+          author: author || (primaryHandle ? `@${primaryHandle}` : null),
+          html: parts.join('<hr/>').slice(0, 500000),
+          text: texts.join('\n\n---\n\n'),
+          images: Array.from(imgSet).slice(0, 20),
+        };
+      }
+    }
+  }
+
+  // 3. Platform-aware main container selectors for cleaner extraction
   const selectorCandidates = [
-    // WeChat MP
     '#js_content',
-    // Zhihu answer / article
     '.Post-RichTextContainer',
+    '.QuestionAnswer-content .RichContent-inner',
     '.RichContent-inner',
-    // Xiaohongshu note detail
     '#noteContainer',
     '.note-content',
-    // X / Twitter primary article
     'article[data-testid="tweet"]',
-    // Generic semantic containers
     'article',
     'main',
     '.markdown-body',
@@ -76,47 +176,17 @@ function extractPageInTab() {
   }
   if (!rootEl) rootEl = document.body;
 
-  // Collect high-res image URLs (handling lazy attributes + Xiaohongshu sliders)
-  const imgSet = new Set();
-  const collectImgs = (container) => {
-    if (!container) return;
-    container.querySelectorAll('img').forEach((img) => {
-      const src =
-        img.getAttribute('data-original') ||
-        img.getAttribute('data-actualsrc') ||
-        img.getAttribute('data-src') ||
-        img.currentSrc ||
-        img.getAttribute('src') ||
-        '';
-      if (src && /^https?:\/\//i.test(src) && (img.naturalWidth === 0 || img.naturalWidth > 120)) {
-        imgSet.add(src);
-      }
-    });
-  };
   collectImgs(rootEl);
 
-  // Also grab gallery images on image-first platforms
   if (host.includes('xiaohongshu')) {
     collectImgs(document.querySelector('.media-container') || document.body);
   }
-
-  const title =
-    document.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
-    document.querySelector('h1')?.textContent?.trim() ||
-    document.title;
-
-  const author =
-    document.querySelector('meta[name="author"]')?.getAttribute('content') ||
-    document.querySelector('#js_name')?.textContent?.trim() ||
-    document.querySelector('.AuthorInfo-name')?.textContent?.trim() ||
-    document.querySelector('.username')?.textContent?.trim() ||
-    null;
 
   return {
     url,
     title: (title || '').trim(),
     author,
-    html: rootEl ? rootEl.innerHTML : '',
+    html: (rootEl ? rootEl.innerHTML : '').slice(0, 800000),
     text: rootEl ? rootEl.innerText : document.body.innerText,
     images: Array.from(imgSet).slice(0, 20),
   };
@@ -137,6 +207,7 @@ clipBtn.addEventListener('click', async () => {
     const [{ result: extracted }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: extractPageInTab,
+      args: [Boolean(selectionOnlyEl?.checked)],
     });
 
     if (!extracted?.url) throw new Error('页面内容提取失败');
@@ -156,15 +227,22 @@ clipBtn.addEventListener('click', async () => {
         ...extracted,
         tags: tags.length ? tags : undefined,
         category: categoryEl.value || undefined,
+        force: Boolean(forceUpdateEl?.checked),
       }),
     });
 
-    const data = await res.json();
+    const rawText = await res.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
     if (!res.ok) {
-      throw new Error(data?.error || `HTTP ${res.status}`);
+      throw new Error(data?.error || `HTTP ${res.status} ${res.statusText || ''}`.trim());
     }
 
-    showStatus(`剪藏已入队（任务 ${data.id}），后台正在本地化图片并调用 AI 整理摘要与标签。`);
+    showStatus(`剪藏已入队（任务 ${data?.id || ''}），后台正在本地化图片并调用 AI 整理摘要与标签。`);
   } catch (err) {
     showStatus(`剪藏失败：${err.message || err}`, true);
   } finally {

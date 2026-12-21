@@ -47,6 +47,25 @@
         color: #eef1f6;
         font-size: 12px;
       }
+      .checks {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .check-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        font-size: 11px;
+        color: #cbd5e1;
+        cursor: pointer;
+      }
+      .check-item input {
+        width: auto;
+        margin: 0;
+      }
       .row {
         display: flex;
         gap: 8px;
@@ -130,6 +149,17 @@
       <option value="阅读笔记">阅读笔记</option>
       <option value="生活杂记">生活杂记</option>
     </select>
+
+    <div class="checks">
+      <label class="check-item">
+        <input id="selectionOnly" type="checkbox" checked />
+        <span>页面有选中文本时优先剪藏选中区域</span>
+      </label>
+      <label class="check-item">
+        <input id="forceUpdate" type="checkbox" />
+        <span>强制覆盖同链接已有文档（保留个人批注）</span>
+      </label>
+    </div>
 
     <div class="row">
       <button id="saveCfgBtn" class="secondary">保存配置</button>
