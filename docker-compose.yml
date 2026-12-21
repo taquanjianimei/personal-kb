@@ -1,0 +1,54 @@
+services:
+  personal-kb:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: personal-kb
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3860
+      KB_ROOT: /data
+      # 线上必须设置强随机 Token，防止知识库与 LLM API Key 裸奔
+      KB_API_TOKEN: ${KB_API_TOKEN:?请先在 .env 中设置 KB_API_TOKEN}
+    volumes:
+      - ./runtime-data:/data
+    ports:
+      # 默认仅绑定本机 127.0.0.1，供宿主机 Nginx / Caddy / Tailscale Funnel 反代
+      # 若无反代想直连 IP，可在 .env 中设为 BIND_HOST=0.0.0.0（不推荐公网明文 HTTP）
+      - "${BIND_HOST:-127.0.0.1}:${KB_PORT:-3860}:3860"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3860/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: personal-kb-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      personal-kb:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

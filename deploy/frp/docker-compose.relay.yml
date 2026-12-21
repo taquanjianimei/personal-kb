@@ -1,0 +1,32 @@
+# 部署在国内中转 VPS 上：零数据、零文档、零 API Key，仅做加密转发 + HTTPS 终结
+services:
+  frps:
+    image: fatedier/frps:latest
+    container_name: kb-frps
+    restart: unless-stopped
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    ports:
+      # 仅对外暴露 frp 加密隧道端口；3860 仅在 Docker 内网供 Caddy 访问
+      - "7000:7000"
+    command: ["-c", "/etc/frp/frps.toml"]
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: kb-relay-caddy
+    restart: unless-stopped
+    depends_on:
+      - frps
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile.relay:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

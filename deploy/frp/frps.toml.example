@@ -1,0 +1,20 @@
+# 国内中转 VPS 的 frps 配置（复制为 frps.toml 后填写强随机 token）
+# 生成密钥：openssl rand -hex 32
+bindAddr = "0.0.0.0"
+bindPort = 7000
+
+# 仅供同网络内的 Caddy 访问，切勿在云安全组放行 3860
+proxyBindAddr = "0.0.0.0"
+
+[auth]
+method = "token"
+token = "CHANGE_ME_TO_STRONG_FRP_TOKEN"
+
+# 强制加密隧道（frp v0.50+ 无需手动签证书也会启用 TLS 加密）
+[transport.tls]
+force = true
+
+# 白名单：只允许映射回 3860 端口（禁止映射到 SSH / RDP 等敏感端口）
+allowPorts = [
+  { single = 3860 }
+]

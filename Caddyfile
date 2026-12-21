@@ -1,0 +1,13 @@
+{$SITE_ADDRESS::80} {
+	encode gzip zstd
+
+	# 允许较大文档（PDF / DOCX）上传
+	request_body {
+		max_size 50MB
+	}
+
+	reverse_proxy personal-kb:3860 {
+		# 禁用响应缓冲，保障 /api/events SSE 实时推送
+		flush_interval -1
+	}
+}

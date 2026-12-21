@@ -1,0 +1,18 @@
+# 家里闲置电脑的 frpc 配置（复制为 frpc.toml 后填入 VPS IP 与同一 token）
+serverAddr = "YOUR_RELAY_VPS_IP"
+serverPort = 7000
+
+[auth]
+method = "token"
+token = "CHANGE_ME_TO_STRONG_FRP_TOKEN"
+
+[transport.tls]
+enable = true
+
+# 仅将本机 personal-kb (127.0.0.1:3860) 映射给中转 VPS 的 Caddy
+[[proxies]]
+name = "personal-kb"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 3860
+remotePort = 3860

@@ -1,9 +1,14 @@
 node_modules/
 dist/
 .env
-.env.local
+.env.*
+!.env.example
 data/
 vault/
+runtime-data/
+deploy/frp/frps.toml
+deploy/frp/frpc.toml
+deploy/frp/Caddyfile.relay
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
