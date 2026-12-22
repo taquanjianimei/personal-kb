@@ -206,12 +206,12 @@ export function createTurndown(): TurndownService {
   return td;
 }
 
-export async function expandShortUrl(rawUrl: string): Promise<string> {
+async function expandShortUrlKeepQuery(rawUrl: string): Promise<string> {
   await assertSafePublicUrl(rawUrl);
   try {
     const parsed = new URL(rawUrl);
     if (!SHORT_LINK_HOSTS.has(parsed.hostname.toLowerCase())) {
-      return normalizeUrl(rawUrl);
+      return rawUrl.trim();
     }
     const { res, finalUrl } = await safeFetch(rawUrl, {
       headers: { 'User-Agent': DEFAULT_UA },
@@ -219,13 +219,184 @@ export async function expandShortUrl(rawUrl: string): Promise<string> {
       maxRedirects: 5,
     });
     void res.body?.cancel();
-    return normalizeUrl(finalUrl || rawUrl);
+    return finalUrl || rawUrl.trim();
   } catch (err: any) {
     if (String(err?.message ?? '').includes('禁止访问')) {
       throw err;
     }
-    return normalizeUrl(rawUrl);
+    return rawUrl.trim();
   }
+}
+
+export async function expandShortUrl(rawUrl: string): Promise<string> {
+  return normalizeUrl(await expandShortUrlKeepQuery(rawUrl));
+}
+
+function replaceBareUndefinedWithNull(rawJson: string): string {
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < rawJson.length; i += 1) {
+    const ch = rawJson[i]!;
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (rawJson.startsWith('undefined', i)) {
+      const prev = i > 0 ? rawJson[i - 1]! : '';
+      const next = i + 9 < rawJson.length ? rawJson[i + 9]! : '';
+      const isIdentChar = (c: string) => /[A-Za-z0-9_$]/.test(c);
+      if (!isIdentChar(prev) && !isIdentChar(next)) {
+        out += 'null';
+        i += 8;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function extractJsonObjectAfter(text: string, marker: string, fromIndex = 0): any | null {
+  const markerIdx = text.indexOf(marker, fromIndex);
+  if (markerIdx < 0) return null;
+  const start = text.indexOf('{', markerIdx + marker.length);
+  if (start < 0) return null;
+
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let end = -1;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end < 0) return null;
+
+  try {
+    return JSON.parse(replaceBareUndefinedWithNull(text.slice(start, end + 1)));
+  } catch {
+    return null;
+  }
+}
+
+export function parseXiaohongshuHtml(html: string, finalUrl: string): FetchedWebArticle | null {
+  const initIdx = html.indexOf('window.__INITIAL_STATE__');
+  if (initIdx < 0) return null;
+  const noteDetailMap = extractJsonObjectAfter(html, '"noteDetailMap":', initIdx);
+  if (!noteDetailMap || typeof noteDetailMap !== 'object') return null;
+
+  const idMatch = finalUrl.match(/\/(?:explore|discovery\/item)\/([a-zA-Z0-9]+)/);
+  const targetId = idMatch?.[1];
+  let note: any = targetId ? noteDetailMap[targetId]?.note : null;
+  if (!note || (!note.title && !note.desc)) {
+    for (const entry of Object.values<any>(noteDetailMap)) {
+      if (entry?.note && (entry.note.title || entry.note.desc)) {
+        note = entry.note;
+        break;
+      }
+    }
+  }
+  if (!note) return null;
+
+  const rawTitle = String(note.title ?? '').replace(/\s+/g, ' ').trim();
+  const rawDesc = String(note.desc ?? '').trim();
+  if (!rawTitle && !rawDesc) return null;
+
+  const images: string[] = [];
+  const seenImgs = new Set<string>();
+  const imageList: any[] = Array.isArray(note.imageList) ? note.imageList : [];
+  for (const img of imageList) {
+    const infoList: any[] = Array.isArray(img?.infoList) ? img.infoList : [];
+    const dft = infoList.find((x) => x?.imageScene === 'WB_DFT')?.url;
+    const prv = infoList.find((x) => x?.imageScene === 'WB_PRV')?.url;
+    const rawImg = String(dft || prv || img?.urlDefault || img?.urlPre || img?.url || '').trim();
+    if (!rawImg) continue;
+    const normalizedImg = rawImg.startsWith('http://') ? 'https://' + rawImg.slice(7) : rawImg;
+    if (normalizedImg.startsWith('https://') && !seenImgs.has(normalizedImg)) {
+      seenImgs.add(normalizedImg);
+      images.push(normalizedImg);
+    }
+  }
+
+  const lines: string[] = [];
+  if (rawDesc) {
+    lines.push(rawDesc);
+  } else if (images.length > 0) {
+    lines.push(`（图文笔记，共 ${images.length} 张图片）`);
+  }
+
+  const tagList: any[] = Array.isArray(note.tagList) ? note.tagList : [];
+  const extraTags = tagList
+    .map((t) => String(t?.name ?? '').trim())
+    .filter((name) => name && !rawDesc.includes(`#${name}`));
+  if (extraTags.length > 0) {
+    lines.push(extraTags.map((t) => `#${t}`).join(' '));
+  }
+
+  const ts = Number(note.time || note.lastUpdateTime || 0);
+  const publishedAt =
+    Number.isFinite(ts) && ts > 0 ? new Date(ts < 1e12 ? ts * 1000 : ts).toISOString() : null;
+
+  const title =
+    rawTitle ||
+    rawDesc
+      .split(/\r?\n/)[0]!
+      .replace(/^#+\s*/, '')
+      .trim()
+      .slice(0, 48) ||
+    '小红书笔记';
+
+  return {
+    canonical_url: normalizeUrl(finalUrl),
+    platform: 'xiaohongshu',
+    title,
+    author: note.user?.nickname ? String(note.user.nickname).trim() : null,
+    published_at: publishedAt,
+    markdown: lines.join('\n\n').trim(),
+    extracted_images: images,
+  };
+}
+
+function isXiaohongshuErrorPage(html: string, finalUrl: string, parsedTitle: string): boolean {
+  try {
+    const u = new URL(finalUrl);
+    if (u.pathname.includes('/404') || u.pathname.includes('/login') || u.searchParams.has('errorCode')) {
+      return true;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  const errorKeywords = ['你访问的页面不见了', '当前笔记暂时无法浏览', '页面不存在', '安全限制'];
+  if (errorKeywords.some((k) => parsedTitle.includes(k))) return true;
+  const htmlTitle = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '';
+  if (errorKeywords.some((k) => htmlTitle.includes(k))) return true;
+  if (html.includes('你访问的页面不见了') || html.includes('当前笔记暂时无法浏览')) return true;
+  return false;
 }
 
 export function htmlToArticle(
@@ -369,17 +540,17 @@ async function tryFetchXFallback(url: string): Promise<FetchedWebArticle | null>
 }
 
 export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle> {
-  const canonical = await expandShortUrl(rawUrl);
-  const platform = detectPlatform(canonical);
+  const fetchUrl = await expandShortUrlKeepQuery(rawUrl);
+  const platform = detectPlatform(fetchUrl);
 
   if (platform === 'x') {
-    const xResult = await tryFetchXFallback(canonical);
+    const xResult = await tryFetchXFallback(normalizeUrl(fetchUrl));
     if (xResult && xResult.markdown.length > 0) {
       return xResult;
     }
   }
 
-  const { res, finalUrl: resolvedFinalUrl } = await safeFetch(canonical, {
+  const { res, finalUrl: resolvedFinalUrl } = await safeFetch(fetchUrl, {
     headers: {
       'User-Agent': DEFAULT_UA,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -391,15 +562,21 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
 
   if (!res.ok) {
     void res.body?.cancel();
+    if (platform === 'zhihu' && res.status === 403) {
+      throw new Error(
+        '知乎返回 403（强制登录墙 / 反爬校验，服务端无登录态无法直接抓取）。请在 Chrome 加载仓库 apps/extension 剪藏插件后在已登录页面一键直传，或切到「文本」标签粘贴正文。'
+      );
+    }
     if (platform === 'zhihu' || platform === 'xiaohongshu' || platform === 'wechat') {
       throw new Error(
-        `目标平台（${platform}）返回状态码 ${res.status}（触发反爬或登录墙）。请安装配套 Chrome 剪藏插件，在已登录页面一键直传。`
+        `目标平台（${platform}）返回状态码 ${res.status}（触发反爬或登录墙）。请安装配套 Chrome 剪藏插件（apps/extension），在已登录页面一键直传。`
       );
     }
     throw new Error(`抓取网页失败 (${res.status} ${res.statusText})`);
   }
 
-  const finalUrl = normalizeUrl(resolvedFinalUrl || canonical);
+  const rawFinalUrl = resolvedFinalUrl || fetchUrl;
+  const finalUrl = normalizeUrl(rawFinalUrl);
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const bodyBytes = await readResponseBytesWithLimit(res, MAX_HTML_BYTES);
   const bodyText = new TextDecoder('utf-8', { fatal: false }).decode(bodyBytes);
@@ -416,8 +593,25 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
     };
   }
 
-  const article = htmlToArticle(bodyText, finalUrl);
-  const finalPlatform = detectPlatform(finalUrl);
+  const finalPlatform = detectPlatform(rawFinalUrl);
+
+  if (finalPlatform === 'xiaohongshu') {
+    const xhsArticle = parseXiaohongshuHtml(bodyText, rawFinalUrl);
+    if (xhsArticle) {
+      return xhsArticle;
+    }
+  }
+
+  const article = htmlToArticle(bodyText, rawFinalUrl);
+
+  if (finalPlatform === 'xiaohongshu' && isXiaohongshuErrorPage(bodyText, rawFinalUrl, article.title)) {
+    const hasToken = rawFinalUrl.includes('xsec_token=') || rawUrl.includes('xsec_token=');
+    throw new Error(
+      hasToken
+        ? '小红书页面已失效或无法访问（可能笔记已删除、仅限特定用户可见或触发登录限制）。如浏览器可正常查看，请使用 Chrome 剪藏插件（apps/extension）直传。'
+        : '小红书笔记缺少访问令牌（xsec_token）或短链已失效，请从 App 重新复制分享链接，或安装仓库内置 Chrome 剪藏插件（apps/extension）在已登录页面一键直传。'
+    );
+  }
 
   // Detect obvious anti-bot / login wall shells for Chinese social platforms
   const isSuspiciousThin =
@@ -425,7 +619,7 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
     (finalPlatform === 'zhihu' || finalPlatform === 'xiaohongshu' || finalPlatform === 'x');
   if (isSuspiciousThin) {
     throw new Error(
-      `抓取到的正文内容过短（可能触发 ${finalPlatform} 登录验证或动态渲染限制）。建议通过 Chrome 剪藏插件在浏览器内直接采集。`
+      `抓取到的正文内容过短（可能触发 ${finalPlatform} 登录验证或动态渲染限制）。建议通过 Chrome 剪藏插件（apps/extension）在浏览器内直接采集。`
     );
   }
 

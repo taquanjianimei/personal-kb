@@ -18,6 +18,7 @@ import {
   addTagAlias,
   db,
   deleteDocumentRecord,
+  deleteJobRecord,
   deleteProvider,
   getDocumentById,
   getJobById,
@@ -529,6 +530,18 @@ app.post('/api/jobs/:id/retry', (c) => {
   }
 });
 
+app.delete('/api/jobs/:id', (c) => {
+  const id = c.req.param('id');
+  const job = getJobById(id);
+  if (!job) return c.json({ error: '任务不存在' }, 404);
+  if (job.stage !== 'READY' && job.stage !== 'FAILED') {
+    return c.json({ error: '运行中的任务暂不支持删除' }, 400);
+  }
+  deleteJobRecord(id);
+  broadcastEvent({ type: 'job_deleted', job_id: id });
+  return c.json({ ok: true, id });
+});
+
 app.get('/api/events', (c) =>
   streamSSE(c, async (stream) => {
     await stream.writeSSE({
@@ -632,6 +645,41 @@ app.post('/api/providers', async (c) => {
 app.delete('/api/providers/:id', (c) => {
   deleteProvider(c.req.param('id'));
   return c.json({ ok: true });
+});
+
+app.post('/api/providers/models', async (c) => {
+  const body = await c.req.json();
+  const type = body.type as ProviderType;
+  if (!['openai-compatible', 'anthropic', 'gemini', 'ollama'].includes(type)) {
+    return c.json({ error: '不支持的 Provider 类型' }, 400);
+  }
+  const baseUrl = String(body.base_url || defaultBaseUrlForType(type)).trim();
+  if (!isSafeHttpUrl(baseUrl)) {
+    return c.json({ error: 'Base URL 必须为有效的 http:// 或 https:// 地址' }, 400);
+  }
+  let apiKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+  if (!apiKey && body.provider_id) {
+    const existing = getProviderById(String(body.provider_id));
+    if (existing?.api_key) apiKey = existing.api_key;
+  }
+  const now = new Date().toISOString();
+  try {
+    const models = await fetchProviderModels({
+      id: body.provider_id ? String(body.provider_id) : 'preview',
+      name: String(body.name || type).trim(),
+      type,
+      base_url: baseUrl,
+      api_key: apiKey,
+      enabled: true,
+      default_model: null,
+      models_cache: [],
+      created_at: now,
+      updated_at: now,
+    });
+    return c.json({ models });
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
 });
 
 app.post('/api/providers/:id/models', async (c) => {

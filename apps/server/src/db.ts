@@ -713,6 +713,11 @@ export function listIncompleteJobs(): JobRecord[] {
   return rows.map(hydrateJob);
 }
 
+export function deleteJobRecord(id: string): boolean {
+  const res = db.prepare('DELETE FROM jobs WHERE id = ?').run(id);
+  return res.changes > 0;
+}
+
 export function compactJobPayload(id: string, compactPayload: unknown) {
   db.prepare('UPDATE jobs SET input_payload = ? WHERE id = ?').run(JSON.stringify(compactPayload), id);
 }

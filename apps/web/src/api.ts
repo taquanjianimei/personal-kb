@@ -146,6 +146,8 @@ export const api = {
 
   listJobs: () => req<{ items: JobRecord[] }>('/api/jobs'),
   retryJob: (id: string) => req<JobRecord>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  deleteJob: (id: string) =>
+    req<{ ok: boolean; id: string }>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listTags: () => req<{ items: TagRecord[] }>('/api/tags'),
   mergeTags: (source: string, target: string) =>
@@ -170,10 +172,22 @@ export const api = {
     api_key?: string;
     enabled?: boolean;
     default_model?: string | null;
+    models_cache?: string[];
   }) => req<ProviderPublicConfig>('/api/providers', { method: 'POST', body: JSON.stringify(payload) }),
 
   deleteProvider: (id: string) =>
     req<{ ok: boolean }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  previewProviderModels: (payload: {
+    provider_id?: string;
+    type: ProviderType;
+    base_url: string;
+    api_key?: string;
+  }) =>
+    req<{ models: ModelInfo[] }>('/api/providers/models', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   fetchModels: (id: string) =>
     req<{ models: ModelInfo[]; provider: ProviderPublicConfig }>(

@@ -11,7 +11,7 @@ process.env.KB_ROOT = tempRoot;
 const { app } = await import('./index');
 const { CONFIG, PATHS } = await import('./config');
 const { db } = await import('./db');
-const { assertSafePublicUrl, isPrivateOrReservedIp } = await import('./fetcher');
+const { assertSafePublicUrl, isPrivateOrReservedIp, parseXiaohongshuHtml } = await import('./fetcher');
 const { parseVaultMarkdown, resolveVaultFile } = await import('./vault');
 const { parseJsonLoose, resolveModelForRole } = await import('./providers');
 const { recoverInterruptedJobs, reindexVaultFromDisk } = await import('./pipeline');
@@ -553,5 +553,44 @@ describe('Online Deployment Auth & Security Hardening', () => {
     expect(saveNoteJson.result.isError).toBeUndefined();
     const afterNote: any = await (await app.request(`/api/documents/${imgJob.doc_id}`)).json();
     expect(afterNote.personal_notes).toBe('由 MCP 助手写入的批注');
+  });
+
+  test('parses Xiaohongshu INITIAL_STATE with non-JSON expressions, deletes completed job without deleting doc, and validates preview models endpoint', async () => {
+    CONFIG.KB_API_TOKEN = '';
+
+    // 1. parseXiaohongshuHtml extracts note despite `new Set([])` and bare `undefined`
+    const xhsHtml = `<html><head><title>测试笔记 - 小红书</title></head><body><script>window.__INITIAL_STATE__={"global":{"seen":new Set([])},"note":{"noteDetailMap":{"6b293c4a0000000025038928":{"note":{"noteId":"6b293c4a0000000025038928","title":"小红书实测标题","desc":"第一行正文\\n包含 undefined 字符串的说明","extra":undefined,"user":{"nickname":"测试作者"},"time":1797864522000,"tagList":[{"name":"效率工具"}],"imageList":[{"infoList":[{"imageScene":"WB_PRV","url":"http://sns-webpic-qc.xhscdn.com/prv.jpg"},{"imageScene":"WB_DFT","url":"http://sns-webpic-qc.xhscdn.com/dft.jpg"}]}]}}}}</script></body></html>`;
+    const xhsFinalUrl = 'https://www.xiaohongshu.com/discovery/item/6b293c4a0000000025038928?xsec_token=SECRET123&xsec_source=app_share';
+    const parsed = parseXiaohongshuHtml(xhsHtml, xhsFinalUrl);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.title).toBe('小红书实测标题');
+    expect(parsed!.author).toBe('测试作者');
+    expect(parsed!.markdown).toContain('包含 undefined 字符串的说明');
+    expect(parsed!.markdown).toContain('#效率工具');
+    expect(parsed!.extracted_images).toEqual(['https://sns-webpic-qc.xhscdn.com/dft.jpg']);
+    expect(parsed!.canonical_url).not.toContain('xsec_token');
+
+    // 2. DELETE /api/jobs/:id removes completed job while keeping document intact
+    const createRes = await app.request('/api/ingest/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '删除队列记录测试', content: '删除任务不应影响文档本身。' }),
+    });
+    const done = await waitForJobReady(((await createRes.json()) as any).id);
+    expect(done.stage).toBe('READY');
+
+    const delRes = await app.request(`/api/jobs/${done.id}`, { method: 'DELETE' });
+    expect(delRes.status).toBe(200);
+    expect((await app.request(`/api/jobs/${done.id}`)).status).toBe(404);
+    expect((await app.request(`/api/jobs/${done.id}`, { method: 'DELETE' })).status).toBe(404);
+    expect((await app.request(`/api/documents/${done.doc_id}`)).status).toBe(200);
+
+    // 3. POST /api/providers/models validates base_url
+    const badModelsRes = await app.request('/api/providers/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'openai-compatible', base_url: 'ftp://invalid.example.com' }),
+    });
+    expect(badModelsRes.status).toBe(400);
   });
 });

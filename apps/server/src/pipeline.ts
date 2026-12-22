@@ -45,6 +45,7 @@ import {
 
 export type SSEEvent =
   | { type: 'job_updated'; job: JobRecord }
+  | { type: 'job_deleted'; job_id: string }
   | { type: 'document_updated'; doc: DocumentRecord }
   | { type: 'document_deleted'; doc_id: string }
   | { type: 'ping'; at: string };
@@ -332,7 +333,7 @@ export async function runJob(jobId: string): Promise<void> {
       currentStage = 'FETCHING';
       const f0 = Date.now();
       transition(jobId, 'FETCHING', '正在抓取网页并提取正文...');
-      const fetched = await fetchWebContent(canonicalUrl);
+      const fetched = await fetchWebContent(extracted);
       canonicalUrl = fetched.canonical_url;
 
       // Re-check canonical URL after short-link redirect

@@ -8,6 +8,7 @@ import type {
 } from '@kb/shared';
 import {
   Check,
+  ChevronDown,
   Copy,
   Cpu,
   Database,
@@ -44,6 +45,7 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import { Input } from './ui/input';
+import { Popover, PopoverAnchor, PopoverContent } from './ui/popover';
 import {
   Select,
   SelectContent,
@@ -114,6 +116,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const [pBaseUrl, setPBaseUrl] = useState(defaultBaseUrl('openai-compatible'));
   const [pApiKey, setPApiKey] = useState('');
   const [pDefaultModel, setPDefaultModel] = useState('');
+  const [pModelsList, setPModelsList] = useState<string[]>([]);
+  const [fetchingFormModels, setFetchingFormModels] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
 
   const [mergeSource, setMergeSource] = useState('');
   const [mergeTarget, setMergeTarget] = useState('');
@@ -159,6 +165,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     setPBaseUrl(defaultBaseUrl('openai-compatible'));
     setPApiKey('');
     setPDefaultModel('');
+    setPModelsList([]);
+    setModelPickerOpen(false);
+    setModelSearch('');
   };
 
   const handleStartEditProvider = (p: ProviderPublicConfig) => {
@@ -168,7 +177,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     setPBaseUrl(p.base_url);
     setPApiKey('');
     setPDefaultModel(p.default_model || '');
+    setPModelsList(p.models_cache ?? []);
+    setModelPickerOpen(false);
+    setModelSearch('');
     setError(null);
+  };
+
+  const handleFetchFormModels = async () => {
+    setFetchingFormModels(true);
+    setError(null);
+    try {
+      const res = await api.previewProviderModels({
+        provider_id: editingProviderId ?? undefined,
+        type: pType,
+        base_url: pBaseUrl.trim() || defaultBaseUrl(pType),
+        api_key: pApiKey.trim() || undefined,
+      });
+      const ids = res.models.map((m) => m.id);
+      setPModelsList(ids);
+      setModelSearch('');
+      if (!pDefaultModel.trim() && ids.length > 0) {
+        setPDefaultModel(ids[0]!);
+      }
+      if (ids.length > 0) {
+        setModelPickerOpen(true);
+        flash(`已拉取 ${ids.length} 个模型，请在下拉列表中选择`);
+      } else {
+        flash('接口未返回可用模型，请手动输入模型 ID');
+      }
+    } catch (err: any) {
+      setError(err?.message || '拉取模型列表失败');
+    } finally {
+      setFetchingFormModels(false);
+    }
   };
 
   const handleAddProvider = async (e: React.FormEvent) => {
@@ -182,6 +223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
         base_url: pBaseUrl.trim() || defaultBaseUrl(pType),
         api_key: pApiKey.trim() || undefined,
         default_model: pDefaultModel.trim() || null,
+        models_cache: pModelsList.length > 0 ? pModelsList : undefined,
         enabled: editingProviderId
           ? (providers.find((x) => x.id === editingProviderId)?.enabled ?? true)
           : true,
@@ -540,6 +582,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                             const next = v as ProviderType;
                             setPType(next);
                             setPBaseUrl(defaultBaseUrl(next));
+                            setPModelsList([]);
+                            setModelPickerOpen(false);
+                            setModelSearch('');
                           }}
                         >
                           <SelectTrigger className="w-full">
@@ -580,15 +625,108 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         />
                       </div>
                       <div className="sm:col-span-2 space-y-1.5">
-                        <label className="block text-xs text-muted-foreground">
-                          默认模型 ID（保存后也可点击「拉取」获取）
-                        </label>
-                        <Input
-                          value={pDefaultModel}
-                          onChange={(e) => setPDefaultModel(e.target.value)}
-                          placeholder="deepseek-chat / gpt-4o-mini / gemini-2.5-flash"
-                          className="kb-mono"
-                        />
+                        <div className="flex items-center justify-between">
+                          <label className="block text-xs text-muted-foreground">默认模型 ID</label>
+                          {pModelsList.length > 0 && (
+                            <span className="text-xs text-muted-foreground kb-tabular">
+                              已获取 {pModelsList.length} 个模型
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Popover
+                            open={modelPickerOpen && pModelsList.length > 0}
+                            onOpenChange={setModelPickerOpen}
+                          >
+                            <PopoverAnchor asChild>
+                              <div className="relative flex-1 min-w-0">
+                                <Input
+                                  value={pDefaultModel}
+                                  onChange={(e) => setPDefaultModel(e.target.value)}
+                                  placeholder={
+                                    pModelsList.length > 0
+                                      ? '选择或输入模型 ID'
+                                      : 'deepseek-chat / gpt-4o-mini / gemini-2.5-flash'
+                                  }
+                                  className={`kb-mono ${pModelsList.length > 0 ? 'pr-9' : ''}`}
+                                />
+                                {pModelsList.length > 0 && (
+                                  <button
+                                    type="button"
+                                    aria-label="展开模型列表"
+                                    onClick={() => setModelPickerOpen((prev) => !prev)}
+                                    className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+                                  >
+                                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                  </button>
+                                )}
+                              </div>
+                            </PopoverAnchor>
+                            <PopoverContent
+                              align="start"
+                              sideOffset={6}
+                              className="w-[var(--radix-popover-trigger-width)] p-1.5 space-y-1.5"
+                            >
+                              <Input
+                                value={modelSearch}
+                                onChange={(e) => setModelSearch(e.target.value)}
+                                placeholder="搜索模型 ID..."
+                                className="h-8 text-xs kb-mono"
+                                autoFocus
+                              />
+                              <div className="max-h-56 overflow-y-auto space-y-0.5">
+                                {(() => {
+                                  const kw = modelSearch.trim().toLowerCase();
+                                  const filtered = kw
+                                    ? pModelsList.filter((m) => m.toLowerCase().includes(kw))
+                                    : pModelsList;
+                                  if (filtered.length === 0) {
+                                    return (
+                                      <div className="py-4 text-center text-xs text-muted-foreground">
+                                        未匹配到模型
+                                      </div>
+                                    );
+                                  }
+                                  return filtered.map((m) => {
+                                    const selected = pDefaultModel === m;
+                                    return (
+                                      <button
+                                        key={m}
+                                        type="button"
+                                        onClick={() => {
+                                          setPDefaultModel(m);
+                                          setModelPickerOpen(false);
+                                          setModelSearch('');
+                                        }}
+                                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs kb-mono transition-colors ${
+                                          selected
+                                            ? 'bg-accent text-accent-foreground font-medium'
+                                            : 'text-foreground hover:bg-secondary'
+                                        }`}
+                                      >
+                                        <span className="truncate">{m}</span>
+                                        {selected && <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />}
+                                      </button>
+                                    );
+                                  });
+                                })()}
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => void handleFetchFormModels()}
+                            disabled={fetchingFormModels}
+                            className="shrink-0"
+                          >
+                            <RefreshCw
+                              className={fetchingFormModels ? 'animate-spin' : ''}
+                              strokeWidth={1.5}
+                            />
+                            <span>拉取</span>
+                          </Button>
+                        </div>
                       </div>
                     </div>
                     <div className="flex justify-end">

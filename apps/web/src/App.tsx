@@ -347,6 +347,16 @@ export function App() {
         // ignore
       }
     });
+    es.addEventListener('job_deleted', (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data);
+        if (data?.job_id) {
+          setJobs((prev) => prev.filter((j) => j.id !== data.job_id));
+        }
+      } catch {
+        // ignore
+      }
+    });
     es.addEventListener('document_updated', (evt) => {
       try {
         const data = JSON.parse((evt as MessageEvent).data);
@@ -402,6 +412,16 @@ export function App() {
     }
   };
 
+  const handleDeleteJob = async (jobId: string) => {
+    try {
+      await api.deleteJob(jobId);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      toast.success('已删除任务记录');
+    } catch (err: any) {
+      toast.error(err?.message || '删除任务失败');
+    }
+  };
+
   return (
     <TooltipProvider delayDuration={300}>
       <div className="h-screen w-screen overflow-hidden flex flex-col bg-background text-foreground">
@@ -435,6 +455,7 @@ export function App() {
               <Button
                 className="w-full"
                 onClick={() => {
+                  setJobsPanelOpen(false);
                   setInitialShareText(undefined);
                   setCaptureOpen(true);
                 }}
@@ -599,7 +620,7 @@ export function App() {
                   side="right"
                   align="end"
                   sideOffset={12}
-                  className="w-[380px] p-0 overflow-hidden"
+                  className="z-40 w-[380px] p-0 overflow-hidden"
                 >
                   <div className="h-11 px-4 border-b border-border flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -615,6 +636,7 @@ export function App() {
                         key={job.id}
                         job={job}
                         onRetry={handleRetryJob}
+                        onDelete={handleDeleteJob}
                         onOpenDoc={(id) => {
                           setSelectedDocId(id);
                           setJobsPanelOpen(false);
@@ -630,7 +652,10 @@ export function App() {
 
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => {
+                  setJobsPanelOpen(false);
+                  setSettingsOpen(true);
+                }}
                 className="w-full h-8 flex items-center gap-2 px-2 rounded-lg border border-transparent text-[13px] text-text-secondary hover:bg-secondary hover:text-foreground transition-colors"
               >
                 <Settings className="w-4 h-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
@@ -665,7 +690,10 @@ export function App() {
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => {
+                    setJobsPanelOpen(false);
+                    setSettingsOpen(true);
+                  }}
                   aria-label="设置"
                 >
                   <Settings strokeWidth={1.5} />
@@ -684,6 +712,7 @@ export function App() {
                     key={job.id}
                     job={job}
                     onRetry={handleRetryJob}
+                    onDelete={handleDeleteJob}
                     onOpenDoc={(id) => {
                       setSelectedDocId(id);
                       setMobileNav('library');
@@ -1014,8 +1043,9 @@ export function App() {
 const JobCard: React.FC<{
   job: JobRecord;
   onRetry: (id: string) => void;
+  onDelete: (id: string) => void;
   onOpenDoc: (docId: string) => void;
-}> = ({ job, onRetry, onOpenDoc }) => {
+}> = ({ job, onRetry, onDelete, onOpenDoc }) => {
   const isDone = job.stage === 'READY';
   const isFailed = job.stage === 'FAILED';
   const lastLog = job.stage_logs[job.stage_logs.length - 1];
@@ -1087,6 +1117,15 @@ const JobCard: React.FC<{
             >
               <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
               重试
+            </button>
+          )}
+          {(isDone || isFailed) && (
+            <button
+              type="button"
+              onClick={() => onDelete(job.id)}
+              className="text-xs text-muted-foreground hover:text-destructive hover:underline"
+            >
+              删除
             </button>
           )}
         </div>
