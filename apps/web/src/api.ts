@@ -122,7 +122,7 @@ export const api = {
     ),
 
   reprocessDocument: (id: string, opts?: { provider_id?: string; model?: string }) =>
-    req<DocumentRecord>(`/api/documents/${encodeURIComponent(id)}/reprocess`, {
+    req<JobRecord>(`/api/documents/${encodeURIComponent(id)}/reprocess`, {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     }),

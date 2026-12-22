@@ -125,7 +125,7 @@ export const CaptureModal: React.FC<CaptureModalProps> = ({
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>采集入库</DialogTitle>
-          <DialogDescription>支持小红书、知乎、X 分享文案、网页链接或本地文档</DialogDescription>
+          <DialogDescription>支持小红书、抖音（仅文案与封面）、知乎、X 分享文案、网页链接或本地文档</DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">

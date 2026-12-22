@@ -90,7 +90,7 @@ function transition(
 }
 
 interface InternalJobPayload {
-  kind: 'url' | 'text' | 'clip' | 'file';
+  kind: 'url' | 'text' | 'clip' | 'file' | 'reprocess';
   urlPayload?: IngestUrlPayload;
   textPayload?: IngestTextPayload;
   clipPayload?: IngestClipPayload;
@@ -101,6 +101,11 @@ interface InternalJobPayload {
     base64?: string;
     tags?: string[];
     category?: string;
+  };
+  reprocessPayload?: {
+    docId: string;
+    providerId?: string;
+    model?: string;
   };
 }
 
@@ -255,6 +260,35 @@ export function enqueueFileJob(params: {
   return job;
 }
 
+export function enqueueReprocessJob(
+  docId: string,
+  options?: { providerId?: string; model?: string }
+): JobRecord {
+  const existing = getDocumentById(docId);
+  if (!existing) throw new Error('文档不存在');
+  const vault = readVaultDocument(existing.file_path);
+  if (!vault?.parsed) throw new Error('未找到对应的 Vault Markdown 源文件');
+
+  const id = makeId('job');
+  const job = createJobRecord({
+    id,
+    doc_id: existing.id,
+    input_type: 'reprocess',
+    input_preview: `重解析：${existing.title}`,
+    input_payload: {
+      kind: 'reprocess',
+      reprocessPayload: {
+        docId: existing.id,
+        providerId: options?.providerId || undefined,
+        model: options?.model || undefined,
+      },
+    } satisfies InternalJobPayload,
+  });
+  broadcastEvent({ type: 'job_updated', job });
+  scheduleJob(id);
+  return job;
+}
+
 export function retryJob(jobId: string): JobRecord {
   const existing = getJobById(jobId);
   if (!existing) throw new Error('任务不存在');
@@ -285,6 +319,31 @@ export async function runJob(jobId: string): Promise<void> {
 
   let createdFreshDocId: string | null = null;
   try {
+    if (payload.kind === 'reprocess' && payload.reprocessPayload) {
+      const rp = payload.reprocessPayload;
+      currentStage = 'AI_ENRICHING';
+      const e0 = Date.now();
+      const modelHint = rp.model || rp.providerId ? `（指定: ${rp.model || rp.providerId}）` : '';
+      transition(jobId, 'AI_ENRICHING', `正在调用大模型重新提炼摘要、要点与标签...${modelHint}`, {
+        doc_id: rp.docId,
+      });
+      const updated = await reprocessDocumentWithAI(rp.docId, {
+        providerId: rp.providerId,
+        model: rp.model,
+      });
+      currentStage = 'INDEXING';
+      transition(
+        jobId,
+        'READY',
+        `重新解析完成（模型: ${updated.summary_model || '默认'}，分类: ${updated.category}，标签: ${updated.tags.join(', ')}）`,
+        {
+          doc_id: updated.id,
+          durationMs: Date.now() - e0,
+        }
+      );
+      return;
+    }
+
     const now = new Date().toISOString();
     let docId = makeId('doc');
     createdFreshDocId = docId;
@@ -466,7 +525,10 @@ export async function runJob(jobId: string): Promise<void> {
     let visionNote = '';
     if (
       visionCandidates.length > 0 &&
-      (uploadedVisionImages.length > 0 || platform === 'xiaohongshu' || bodyMarkdown.length < 300)
+      (uploadedVisionImages.length > 0 ||
+        platform === 'xiaohongshu' ||
+        platform === 'douyin' ||
+        bodyMarkdown.length < 300)
     ) {
       const visionMd = await analyzeImagesWithVision(visionCandidates, title);
       if (visionMd) {

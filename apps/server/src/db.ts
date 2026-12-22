@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import type {
   DocStatus,
   DocumentRecord,
+  JobInputType,
   JobRecord,
   JobStage,
   ModelRouteBinding,
@@ -634,7 +635,7 @@ export function hydrateJob(row: any): JobRecord {
   return {
     id: row.id,
     doc_id: row.doc_id ?? null,
-    input_type: row.input_type as SourceType,
+    input_type: row.input_type as JobInputType,
     input_preview: row.input_preview || '',
     stage: row.stage as JobStage,
     retry_count: row.retry_count ?? 0,
@@ -648,7 +649,8 @@ export function hydrateJob(row: any): JobRecord {
 
 export function createJobRecord(params: {
   id: string;
-  input_type: SourceType;
+  doc_id?: string | null;
+  input_type: JobInputType;
   input_preview: string;
   input_payload: unknown;
 }): JobRecord {
@@ -660,9 +662,10 @@ export function createJobRecord(params: {
     `INSERT INTO jobs (
       id, doc_id, input_type, input_preview, input_payload, stage,
       retry_count, error_stage, error_message, stage_logs, created_at, updated_at
-    ) VALUES (?, NULL, ?, ?, ?, 'QUEUED', 0, NULL, NULL, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, 'QUEUED', 0, NULL, NULL, ?, ?, ?)`
   ).run(
     params.id,
+    params.doc_id ?? null,
     params.input_type,
     params.input_preview.slice(0, 200),
     JSON.stringify(params.input_payload),

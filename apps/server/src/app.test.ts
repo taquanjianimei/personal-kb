@@ -11,7 +11,7 @@ process.env.KB_ROOT = tempRoot;
 const { app } = await import('./index');
 const { CONFIG, PATHS } = await import('./config');
 const { db } = await import('./db');
-const { assertSafePublicUrl, isPrivateOrReservedIp, parseXiaohongshuHtml } = await import('./fetcher');
+const { assertSafePublicUrl, isPrivateOrReservedIp, parseDouyinHtml, parseXiaohongshuHtml } = await import('./fetcher');
 const { parseVaultMarkdown, resolveVaultFile } = await import('./vault');
 const { parseJsonLoose, resolveModelForRole } = await import('./providers');
 const { recoverInterruptedJobs, reindexVaultFromDisk } = await import('./pipeline');
@@ -102,13 +102,24 @@ describe('Personal KB End-to-End Pipeline & API', () => {
     });
     expect(noteRes.status).toBe(200);
 
-    // Reprocess with AI (falls back to heuristic locally when no API key is set)
+    // Reprocess with AI asynchronously via job queue (falls back to heuristic locally when no API key is set)
     const reprocRes = await app.request(`/api/documents/${createdDocId}/reprocess`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
-    expect(reprocRes.status).toBe(200);
+    expect(reprocRes.status).toBe(202);
+    const reprocJob: any = await reprocRes.json();
+    expect(reprocJob.input_type).toBe('reprocess');
+    expect(reprocJob.doc_id).toBe(createdDocId);
+
+    const jobsRes = await app.request('/api/jobs');
+    const jobsJson: any = await jobsRes.json();
+    expect(jobsJson.items.some((j: any) => j.id === reprocJob.id)).toBe(true);
+
+    const doneJob = await waitForJobReady(reprocJob.id);
+    expect(doneJob.stage).toBe('READY');
+    expect(doneJob.doc_id).toBe(createdDocId);
 
     const detailRes = await app.request(`/api/documents/${createdDocId}`);
     const detail: any = await detailRes.json();
@@ -592,5 +603,65 @@ describe('Online Deployment Auth & Security Hardening', () => {
       body: JSON.stringify({ type: 'openai-compatible', base_url: 'ftp://invalid.example.com' }),
     });
     expect(badModelsRes.status).toBe(400);
+  });
+
+  test('extracts lightweight video metadata & cover notice for Xiaohongshu video notes and Douyin links', () => {
+    // 1. Xiaohongshu video note
+    const xhsVideoHtml = `<html><head><title>视频笔记</title></head><body><script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"v123":{"note":{"noteId":"v123","type":"video","title":"小红书视频实测","desc":"视频简介内容","user":{"nickname":"视频作者"},"time":1797864522000,"video":{"capa":{"duration":125},"cover":{"urlDefault":"http://sns-webpic-qc.xhscdn.com/cover.jpg"}}}}}}}</script></body></html>`;
+    const xhsVideo = parseXiaohongshuHtml(xhsVideoHtml, 'https://www.xiaohongshu.com/explore/v123');
+    expect(xhsVideo).not.toBeNull();
+    expect(xhsVideo!.title).toBe('小红书视频实测');
+    expect(xhsVideo!.markdown).toContain('小红书视频笔记');
+    expect(xhsVideo!.markdown).toContain('2:05');
+    expect(xhsVideo!.markdown).toContain('暂不支持视频下载、字幕或语音转写');
+    expect(xhsVideo!.extracted_images).toEqual(['https://sns-webpic-qc.xhscdn.com/cover.jpg']);
+
+    // 2. Douyin platform detection (including short link)
+    expect(detectPlatform('https://v.douyin.com/iRNBxyz/')).toBe('douyin');
+    expect(detectPlatform('https://www.douyin.com/video/7400000000000000000')).toBe('douyin');
+    expect(detectPlatform('https://www.iesdouyin.com/share/video/7400000000000000000')).toBe('douyin');
+
+    // 3. Douyin RENDER_DATA parsing
+    const renderPayload = encodeURIComponent(
+      JSON.stringify({
+        app: {
+          videoDetail: {
+            aweme_id: '7400000000000000000',
+            desc: '三分钟学会 Bun SQLite 调优',
+            author: { nickname: '抖音测试号' },
+            create_time: 1797864522,
+            video: {
+              duration: 95000,
+              cover: { url_list: ['http://p3-sign.douyinpic.com/cover.jpg'] },
+            },
+          },
+        },
+      })
+    );
+    const douyinHtml = `<html><head><title>抖音-记录美好生活</title></head><body><script id="RENDER_DATA" type="application/json">${renderPayload}</script></body></html>`;
+    const dyParsed = parseDouyinHtml(douyinHtml, 'https://www.douyin.com/video/7400000000000000000');
+    expect(dyParsed).not.toBeNull();
+    expect(dyParsed!.platform).toBe('douyin');
+    expect(dyParsed!.title).toBe('三分钟学会 Bun SQLite 调优');
+    expect(dyParsed!.author).toBe('抖音测试号');
+    expect(dyParsed!.markdown).toContain('抖音视频');
+    expect(dyParsed!.markdown).toContain('1:35');
+    expect(dyParsed!.markdown).toContain('暂不支持视频下载、字幕或语音转写');
+    expect(dyParsed!.extracted_images).toEqual(['https://p3-sign.douyinpic.com/cover.jpg']);
+
+    // 4. Douyin captcha / generic shell returns null so fetchWebContent emits explicit error
+    const dyBlocked = parseDouyinHtml(
+      `<html><head><title>验证码中间页</title></head><body>请完成下列验证后继续</body></html>`,
+      'https://www.douyin.com/video/1'
+    );
+    expect(dyBlocked).toBeNull();
+
+    // 5. Douyin OG meta fallback
+    const dyMetaHtml = `<html><head><meta property="og:title" content="OG 标题 - 抖音"/><meta property="og:description" content="OG 视频文案"/><meta property="og:image" content="//p3-sign.douyinpic.com/og.jpg"/></head><body></body></html>`;
+    const dyMeta = parseDouyinHtml(dyMetaHtml, 'https://www.douyin.com/video/2');
+    expect(dyMeta).not.toBeNull();
+    expect(dyMeta!.title).toBe('OG 标题');
+    expect(dyMeta!.markdown).toContain('OG 视频文案');
+    expect(dyMeta!.extracted_images).toEqual(['https://p3-sign.douyinpic.com/og.jpg']);
   });
 });

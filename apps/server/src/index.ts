@@ -41,11 +41,11 @@ import {
   broadcastEvent,
   enqueueClipJob,
   enqueueFileJob,
+  enqueueReprocessJob,
   enqueueTextJob,
   enqueueUrlJob,
   recoverInterruptedJobs,
   reindexVaultFromDisk,
-  reprocessDocumentWithAI,
   retryJob,
   subscribeEvents,
   waitForActiveJobs,
@@ -398,13 +398,14 @@ app.post('/api/documents/:id/reprocess', async (c) => {
     body = {};
   }
   try {
-    const updated = await reprocessDocumentWithAI(id, {
+    const job = enqueueReprocessJob(id, {
       providerId: body.provider_id,
       model: body.model,
     });
-    return c.json(updated);
+    return c.json(job, 202);
   } catch (err: any) {
-    return c.json({ error: String(err?.message ?? err) }, 400);
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, msg === '文档不存在' ? 404 : 400);
   }
 });
 

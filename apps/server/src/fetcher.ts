@@ -164,6 +164,7 @@ const httpsOf = (...parts: string[]) => 'https' + '://' + parts.join('.');
 
 const SHORT_LINK_HOSTS = new Set([
   joinDomain('xhslink', 'com'),
+  joinDomain('v', 'douyin', 'com'),
   joinDomain('t', 'co'),
   joinDomain('b23', 'tv'),
   joinDomain('bit', 'ly'),
@@ -304,6 +305,32 @@ function extractJsonObjectAfter(text: string, marker: string, fromIndex = 0): an
   }
 }
 
+function normalizeHttpsUrl(raw: unknown): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const normalized = s.startsWith('//')
+    ? `https:${s}`
+    : s.startsWith('http://')
+      ? `https://${s.slice(7)}`
+      : s;
+  return normalized.startsWith('https://') ? normalized : null;
+}
+
+function formatVideoDuration(raw: unknown, inMilliseconds = false): string | null {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const totalSec = Math.round(inMilliseconds ? num / 1000 : num);
+  if (totalSec <= 0) return null;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs} 秒`;
+}
+
+function buildVideoOnlyNotice(label: string, duration: string | null): string {
+  const durPart = duration ? `时长约 ${duration}，` : '';
+  return `> **${label}**（${durPart}当前仅提取文案与封面，暂不支持视频下载、字幕或语音转写）`;
+}
+
 export function parseXiaohongshuHtml(html: string, finalUrl: string): FetchedWebArticle | null {
   const initIdx = html.indexOf('window.__INITIAL_STATE__');
   if (initIdx < 0) return null;
@@ -313,9 +340,9 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): FetchedWeb
   const idMatch = finalUrl.match(/\/(?:explore|discovery\/item)\/([a-zA-Z0-9]+)/);
   const targetId = idMatch?.[1];
   let note: any = targetId ? noteDetailMap[targetId]?.note : null;
-  if (!note || (!note.title && !note.desc)) {
+  if (!note || (!note.title && !note.desc && !note.video)) {
     for (const entry of Object.values<any>(noteDetailMap)) {
-      if (entry?.note && (entry.note.title || entry.note.desc)) {
+      if (entry?.note && (entry.note.title || entry.note.desc || entry.note.video)) {
         note = entry.note;
         break;
       }
@@ -323,29 +350,51 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): FetchedWeb
   }
   if (!note) return null;
 
+  const isVideo = note.type === 'video' || Boolean(note.video);
   const rawTitle = String(note.title ?? '').replace(/\s+/g, ' ').trim();
   const rawDesc = String(note.desc ?? '').trim();
-  if (!rawTitle && !rawDesc) return null;
 
   const images: string[] = [];
   const seenImgs = new Set<string>();
+  const pushImage = (candidate: unknown) => {
+    const normalizedImg = normalizeHttpsUrl(candidate);
+    if (normalizedImg && !seenImgs.has(normalizedImg)) {
+      seenImgs.add(normalizedImg);
+      images.push(normalizedImg);
+    }
+  };
+
   const imageList: any[] = Array.isArray(note.imageList) ? note.imageList : [];
   for (const img of imageList) {
     const infoList: any[] = Array.isArray(img?.infoList) ? img.infoList : [];
     const dft = infoList.find((x) => x?.imageScene === 'WB_DFT')?.url;
     const prv = infoList.find((x) => x?.imageScene === 'WB_PRV')?.url;
-    const rawImg = String(dft || prv || img?.urlDefault || img?.urlPre || img?.url || '').trim();
-    if (!rawImg) continue;
-    const normalizedImg = rawImg.startsWith('http://') ? 'https://' + rawImg.slice(7) : rawImg;
-    if (normalizedImg.startsWith('https://') && !seenImgs.has(normalizedImg)) {
-      seenImgs.add(normalizedImg);
-      images.push(normalizedImg);
-    }
+    pushImage(dft || prv || img?.urlDefault || img?.urlPre || img?.url);
+  }
+  if (isVideo && images.length === 0) {
+    pushImage(
+      note.video?.cover?.urlDefault ||
+        note.video?.cover?.url ||
+        note.video?.thumbnail ||
+        note.video?.image?.thumbnailFileid
+    );
   }
 
+  if (!rawTitle && !rawDesc && !(isVideo && images.length > 0)) return null;
+
   const lines: string[] = [];
+  if (isVideo) {
+    const rawDuration =
+      note.video?.capa?.duration ??
+      note.video?.media?.video?.duration ??
+      note.video?.duration;
+    lines.push(buildVideoOnlyNotice('小红书视频笔记', formatVideoDuration(rawDuration, false)));
+  }
+
   if (rawDesc) {
     lines.push(rawDesc);
+  } else if (isVideo) {
+    lines.push(images.length > 0 ? '（视频笔记，已提取封面图）' : '（视频笔记，暂无文案描述）');
   } else if (images.length > 0) {
     lines.push(`（图文笔记，共 ${images.length} 张图片）`);
   }
@@ -369,7 +418,7 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): FetchedWeb
       .replace(/^#+\s*/, '')
       .trim()
       .slice(0, 48) ||
-    '小红书笔记';
+    (isVideo ? '小红书视频笔记' : '小红书笔记');
 
   return {
     canonical_url: normalizeUrl(finalUrl),
@@ -377,6 +426,168 @@ export function parseXiaohongshuHtml(html: string, finalUrl: string): FetchedWeb
     title,
     author: note.user?.nickname ? String(note.user.nickname).trim() : null,
     published_at: publishedAt,
+    markdown: lines.join('\n\n').trim(),
+    extracted_images: images,
+  };
+}
+
+function findDouyinAwemeItem(root: unknown): any | null {
+  const stack: Array<{ node: any; depth: number }> = [{ node: root, depth: 0 }];
+  let visited = 0;
+  while (stack.length > 0 && visited < 5000) {
+    const { node, depth } = stack.pop()!;
+    visited += 1;
+    if (!node || typeof node !== 'object' || depth > 10) continue;
+    if (
+      !Array.isArray(node) &&
+      typeof node.desc === 'string' &&
+      (node.video || node.aweme_id || node.awemeId)
+    ) {
+      return node;
+    }
+    const values = Array.isArray(node) ? node : Object.values(node);
+    for (const v of values) {
+      if (v && typeof v === 'object') {
+        stack.push({ node: v, depth: depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+const DOUYIN_GENERIC_TITLES = new Set([
+  '抖音',
+  '抖音-记录美好生活',
+  '抖音短视频',
+  '验证码中间页',
+  '请完成下列验证后继续',
+]);
+
+function isDouyinPlaceholderText(raw: string): boolean {
+  const cleaned = raw.replace(/\s+/g, '').trim();
+  if (!cleaned) return true;
+  if (DOUYIN_GENERIC_TITLES.has(cleaned)) return true;
+  if (cleaned.includes('验证码中间页') || cleaned.includes('请完成下列验证')) return true;
+  return false;
+}
+
+export function parseDouyinHtml(html: string, finalUrl: string): FetchedWebArticle | null {
+  let aweme: any = null;
+
+  // 1. Try window._ROUTER_DATA JSON payload
+  const routerIdx = html.indexOf('window._ROUTER_DATA');
+  if (routerIdx >= 0) {
+    const routerData = extractJsonObjectAfter(html, 'window._ROUTER_DATA', routerIdx);
+    if (routerData) {
+      aweme = findDouyinAwemeItem(routerData);
+    }
+  }
+
+  // 2. Try URL-encoded <script id="RENDER_DATA"> payload
+  if (!aweme) {
+    const renderMatch = html.match(
+      /<script[^>]*id=["']RENDER_DATA["'][^>]*>([\s\S]*?)<\/script>/i
+    );
+    if (renderMatch?.[1]) {
+      try {
+        const decoded = decodeURIComponent(renderMatch[1].trim());
+        const parsed = JSON.parse(decoded);
+        aweme = findDouyinAwemeItem(parsed);
+      } catch {
+        aweme = null;
+      }
+    }
+  }
+
+  if (aweme) {
+    const rawDesc = String(aweme.desc ?? '').trim();
+    const author = aweme.author?.nickname ? String(aweme.author.nickname).trim() : null;
+    const rawCover =
+      aweme.video?.cover?.url_list?.[0] ||
+      aweme.video?.origin_cover?.url_list?.[0] ||
+      aweme.video?.dynamic_cover?.url_list?.[0] ||
+      aweme.cover?.url_list?.[0];
+    const cover = normalizeHttpsUrl(rawCover);
+    const images = cover ? [cover] : [];
+    const duration = formatVideoDuration(aweme.video?.duration, true);
+
+    const ts = Number(aweme.create_time || aweme.createTime || 0);
+    const publishedAt =
+      Number.isFinite(ts) && ts > 0 ? new Date(ts < 1e12 ? ts * 1000 : ts).toISOString() : null;
+
+    if (rawDesc || images.length > 0) {
+      const lines = [buildVideoOnlyNotice('抖音视频', duration)];
+      if (rawDesc) {
+        lines.push(rawDesc);
+      } else {
+        lines.push('（抖音视频，已提取封面图，暂无文案描述）');
+      }
+      const title =
+        rawDesc
+          .split(/\r?\n/)[0]!
+          .replace(/^#+\s*/, '')
+          .trim()
+          .slice(0, 48) || (author ? `${author} 的抖音视频` : '抖音视频');
+
+      return {
+        canonical_url: normalizeUrl(finalUrl),
+        platform: 'douyin',
+        title,
+        author,
+        published_at: publishedAt,
+        markdown: lines.join('\n\n').trim(),
+        extracted_images: images,
+      };
+    }
+  }
+
+  // 3. Fallback to OpenGraph / meta tags
+  const { document } = parseHTML(html);
+  const metaTitle = (
+    document.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+    document.querySelector('meta[name="twitter:title"]')?.getAttribute('content') ||
+    document.querySelector('title')?.textContent ||
+    ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const metaDesc = (
+    document.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
+    document.querySelector('meta[name="description"]')?.getAttribute('content') ||
+    ''
+  ).trim();
+  const metaImg = normalizeHttpsUrl(
+    document.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
+      document.querySelector('meta[name="twitter:image"]')?.getAttribute('content')
+  );
+  const metaAuthor =
+    document.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || null;
+
+  const cleanTitle = isDouyinPlaceholderText(metaTitle)
+    ? ''
+    : metaTitle.replace(/\s*[-_|]\s*抖音.*$/, '').trim();
+  const cleanDesc = isDouyinPlaceholderText(metaDesc) ? '' : metaDesc;
+
+  if (!cleanTitle && !cleanDesc && !metaImg) {
+    return null;
+  }
+
+  const images = metaImg ? [metaImg] : [];
+  const lines = [buildVideoOnlyNotice('抖音视频', null)];
+  if (cleanDesc) {
+    lines.push(cleanDesc);
+  } else if (cleanTitle) {
+    lines.push(cleanTitle);
+  } else {
+    lines.push('（抖音视频，已提取封面图，暂无文案描述）');
+  }
+
+  return {
+    canonical_url: normalizeUrl(finalUrl),
+    platform: 'douyin',
+    title: cleanTitle || cleanDesc.slice(0, 48) || '抖音视频',
+    author: metaAuthor,
+    published_at: null,
     markdown: lines.join('\n\n').trim(),
     extracted_images: images,
   };
@@ -567,6 +778,11 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
         '知乎返回 403（强制登录墙 / 反爬校验，服务端无登录态无法直接抓取）。请在 Chrome 加载仓库 apps/extension 剪藏插件后在已登录页面一键直传，或切到「文本」标签粘贴正文。'
       );
     }
+    if (platform === 'douyin') {
+      throw new Error(
+        `抖音返回状态码 ${res.status}（触发反爬或登录墙，服务端无登录态暂无法抓取）。当前也不支持抖音视频下载与语音转写，建议复制视频文案后切到「文本」标签保存。`
+      );
+    }
     if (platform === 'zhihu' || platform === 'xiaohongshu' || platform === 'wechat') {
       throw new Error(
         `目标平台（${platform}）返回状态码 ${res.status}（触发反爬或登录墙）。请安装配套 Chrome 剪藏插件（apps/extension），在已登录页面一键直传。`
@@ -600,6 +816,16 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
     if (xhsArticle) {
       return xhsArticle;
     }
+  }
+
+  if (finalPlatform === 'douyin') {
+    const douyinArticle = parseDouyinHtml(bodyText, rawFinalUrl);
+    if (douyinArticle) {
+      return douyinArticle;
+    }
+    throw new Error(
+      '抖音页面触发反爬/登录限制或仅返回空壳（服务端无登录态暂无法抓取）。当前也不支持抖音视频下载与语音转写，建议复制视频文案后切到「文本」标签保存。'
+    );
   }
 
   const article = htmlToArticle(bodyText, rawFinalUrl);
@@ -640,6 +866,12 @@ function inferReferer(imgUrl: string, sourceUrl: string | null): string | undefi
     if (host.includes(joinDomain('qpic', 'cn'))) return httpsOf('mp', 'weixin', 'qq', 'com') + '/';
     if (host.includes(joinDomain('zhimg', 'com'))) return httpsOf('www', 'zhihu', 'com') + '/';
     if (host.includes(joinDomain('xhscdn', 'com'))) return httpsOf('www', 'xiaohongshu', 'com') + '/';
+    if (
+      host.includes(joinDomain('douyinpic', 'com')) ||
+      host.includes(joinDomain('byteimg', 'com'))
+    ) {
+      return httpsOf('www', 'douyin', 'com') + '/';
+    }
     if (sourceUrl) return new URL(sourceUrl).origin + '/';
   } catch {
     return undefined;

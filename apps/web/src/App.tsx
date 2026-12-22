@@ -928,6 +928,13 @@ export function App() {
                 void refreshDocuments();
                 void refreshMeta();
               }}
+              onReprocessQueued={() => {
+                if (window.innerWidth >= 768) {
+                  setJobsPanelOpen(true);
+                }
+                toast.success('重解析任务已加入解析队列');
+                void refreshMeta();
+              }}
             />
           </main>
         </div>

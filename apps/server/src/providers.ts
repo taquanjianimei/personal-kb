@@ -456,7 +456,9 @@ export function heuristicFallbackEnrich(req: EnrichRequest): EnrichmentResult {
 function platformGuidance(platform: Platform): string {
   switch (platform) {
     case 'xiaohongshu':
-      return '这是一篇小红书图文笔记，重点提炼核心清单、可操作步骤、推荐工具/方案与避坑点。';
+      return '这是一篇小红书笔记（图文或视频文案），重点提炼核心清单、可操作步骤、推荐工具/方案与避坑点；若正文注明仅提取了视频文案与封面，请仅基于已有信息概括，不要编造未出现的视频画面或口播内容。';
+    case 'douyin':
+      return '这是一条抖音视频的文案元数据，当前仅提取了文案与封面（无视频画面和语音转写）。请仅基于已有信息提炼要点，不要编造未出现的视频内容。';
     case 'zhihu':
       return '这是一篇知乎问答或专栏，重点提炼核心观点、论据脉络、技术或行业结论。';
     case 'x':

@@ -65,6 +65,7 @@ interface DocumentReaderProps {
   onBackMobile: () => void;
   onChanged: () => void;
   onDeleted: () => void;
+  onReprocessQueued?: () => void;
 }
 
 function resolveAssetSrc(src?: string): string | undefined {
@@ -107,6 +108,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
   onBackMobile,
   onChanged,
   onDeleted,
+  onReprocessQueued,
 }) => {
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -338,8 +340,7 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
     setError(null);
     try {
       await api.reprocessDocument(doc.id, opts);
-      await load(doc.id);
-      onChanged();
+      onReprocessQueued?.();
     } catch (err: any) {
       setError(err?.message || '重新解析失败');
     } finally {

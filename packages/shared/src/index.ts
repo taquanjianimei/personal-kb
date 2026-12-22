@@ -1,10 +1,13 @@
 export type SourceType = 'web' | 'file' | 'text' | 'clip';
 
+export type JobInputType = SourceType | 'reprocess';
+
 export type Platform =
   | 'blog'
   | 'zhihu'
   | 'x'
   | 'xiaohongshu'
+  | 'douyin'
   | 'wechat'
   | 'github'
   | 'youtube'
@@ -46,6 +49,7 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   zhihu: '知乎',
   x: 'X / Twitter',
   xiaohongshu: '小红书',
+  douyin: '抖音',
   wechat: '微信公众号',
   github: 'GitHub',
   youtube: 'YouTube',
@@ -116,7 +120,7 @@ export interface TagRecord {
 export interface JobRecord {
   id: string;
   doc_id: string | null;
-  input_type: SourceType;
+  input_type: JobInputType;
   input_preview: string;
   stage: JobStage;
   retry_count: number;
@@ -227,6 +231,10 @@ const PLATFORM_HOST_RULES: Array<{ platform: Platform; exact?: string[]; contain
   {
     platform: 'xiaohongshu',
     contains: [joinDomain('xiaohongshu', 'com'), joinDomain('xhslink', 'com')],
+  },
+  {
+    platform: 'douyin',
+    contains: [joinDomain('douyin', 'com'), joinDomain('iesdouyin', 'com')],
   },
   {
     platform: 'wechat',
