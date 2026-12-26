@@ -16,6 +16,14 @@ services:
       MEDIA_PARSER_URL: ${MEDIA_PARSER_URL:-}
       MEDIA_PARSER_TIMEOUT_MS: ${MEDIA_PARSER_TIMEOUT_MS:-180000}
       MEDIA_PARSER_TOKEN: ${MEDIA_PARSER_TOKEN:-}
+      KB_PUBLIC_URL: ${KB_PUBLIC_URL:-}
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_TOKEN: ${WECOM_TOKEN:-}
+      WECOM_ENCODING_AES_KEY: ${WECOM_ENCODING_AES_KEY:-}
+      WECOM_ALLOWED_USERS: ${WECOM_ALLOWED_USERS:-}
+      WECOM_API_BASE_URL: ${WECOM_API_BASE_URL:-https://qyapi.weixin.qq.com}
     volumes:
       # 注意：Linux 宿主机首次启动前建议执行 `mkdir -p ./runtime-data && chown -R 1000:1000 ./runtime-data`
       # 以确保容器内非 root 用户 (bun, UID 1000) 拥有写入权限

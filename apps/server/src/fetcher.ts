@@ -611,6 +611,135 @@ function isXiaohongshuErrorPage(html: string, finalUrl: string, parsedTitle: str
   return false;
 }
 
+export function parseWechatArticleHtml(html: string, finalUrl: string): FetchedWebArticle | null {
+  const { document } = parseHTML(html);
+
+  const contentEl = document.querySelector('#js_content');
+  const contentTextLen = (contentEl?.textContent || '').replace(/\s+/g, '').length;
+
+  const pageTitleText = (document.querySelector('title')?.textContent || '').trim();
+  const bodyPlainText = (document.body?.textContent || '').replace(/\s+/g, ' ').trim();
+  const combinedCheck = `${pageTitleText} ${bodyPlainText}`;
+
+  if (!contentEl || contentTextLen < 40) {
+    if (
+      combinedCheck.includes('环境异常') ||
+      combinedCheck.includes('完成验证后即可继续访问') ||
+      combinedCheck.includes('去验证')
+    ) {
+      throw new Error(
+        '微信公众号触发环境验证或访问受限（服务端无登录态），请在电脑端使用 Chrome 剪藏插件（apps/extension）直传。'
+      );
+    }
+    if (
+      combinedCheck.includes('该内容已被发布者删除') ||
+      combinedCheck.includes('此内容因违规无法查看') ||
+      combinedCheck.includes('此内容发送失败无法查看')
+    ) {
+      throw new Error('该微信公众号文章已被删除或因违规无法访问。');
+    }
+  }
+
+  const unescapeScriptStr = (raw: string): string =>
+    raw
+      .replace(/\\x26amp;/gi, '&')
+      .replace(/\\x26/gi, '&')
+      .replace(/&amp;/gi, '&')
+      .replace(/\\\//g, '/')
+      .replace(/\\"/g, '"')
+      .replace(/\\'/g, "'");
+
+  const scriptTitleMatch = html.match(/(?:var\s+msg_title\s*=|msg_title\s*:)\s*['"]([^'"]+)['"]/);
+  const title = (
+    document.querySelector('#activity-name')?.textContent ||
+    document.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+    (scriptTitleMatch?.[1] ? unescapeScriptStr(scriptTitleMatch[1]) : '') ||
+    pageTitleText ||
+    ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const scriptNickMatch = html.match(/(?:var\s+nickname\s*=|nickname\s*:)\s*['"]([^'"]+)['"]/);
+  const author =
+    (
+      document.querySelector('#js_name')?.textContent ||
+      document.querySelector('meta[name="author"]')?.getAttribute('content') ||
+      (scriptNickMatch?.[1] ? unescapeScriptStr(scriptNickMatch[1]) : '') ||
+      ''
+    ).trim() || null;
+
+  const ctMatch =
+    html.match(/var\s+ct\s*=\s*["']?(\d{10})["']?/) ||
+    html.match(/create_time\s*[:=]\s*["']?(\d{10})["']?/);
+  let publishedAt: string | null = null;
+  if (ctMatch?.[1]) {
+    const ts = Number(ctMatch[1]);
+    if (Number.isFinite(ts) && ts > 0) {
+      publishedAt = new Date(ts * 1000).toISOString();
+    }
+  }
+
+  const images: string[] = [];
+  const seenImgs = new Set<string>();
+  const pushImg = (raw: unknown) => {
+    const norm = normalizeHttpsUrl(typeof raw === 'string' ? unescapeScriptStr(raw) : raw);
+    if (norm && !seenImgs.has(norm)) {
+      seenImgs.add(norm);
+      images.push(norm);
+    }
+  };
+
+  let markdown = '';
+  if (contentEl) {
+    const imgEls = Array.from(contentEl.querySelectorAll('img'));
+    for (const img of imgEls) {
+      const rawSrc =
+        img.getAttribute('data-src') ||
+        img.getAttribute('data-original') ||
+        img.getAttribute('src') ||
+        '';
+      const norm = normalizeHttpsUrl(rawSrc);
+      if (norm) {
+        img.setAttribute('src', norm);
+        pushImg(norm);
+      }
+    }
+    const td = createTurndown();
+    markdown = td.turndown(contentEl.innerHTML || '').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  // Support WeChat image-share posts ("小绿书") when #js_content is empty or very short
+  if (!markdown || markdown.length < 40) {
+    const desc = (
+      document.querySelector('#js_text_desc')?.textContent ||
+      document.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
+      ''
+    ).trim();
+    const cdnMatches = html.matchAll(/cdn_url\s*[:=]\s*['"]([^'"]+)['"]/g);
+    for (const m of cdnMatches) {
+      if (m[1]) pushImg(m[1]);
+    }
+    if (desc && !markdown.includes(desc)) {
+      markdown = markdown ? `${desc}\n\n${markdown}` : desc;
+    }
+  }
+
+  if (!markdown && images.length === 0) {
+    return null;
+  }
+
+  return {
+    canonical_url: normalizeUrl(finalUrl),
+    platform: 'wechat',
+    title: title || finalUrl,
+    author,
+    published_at: publishedAt,
+    markdown: markdown || `（图文消息，共 ${images.length} 张图片）`,
+    extracted_images: images,
+  };
+}
+
 export function htmlToArticle(
   html: string,
   baseUrl: string,
@@ -856,6 +985,13 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
     throw new Error(
       '抖音页面触发反爬/登录限制或仅返回空壳（服务端无登录态暂无法抓取）。当前也不支持抖音视频下载与语音转写，建议复制视频文案后切到「文本」标签保存。'
     );
+  }
+
+  if (finalPlatform === 'wechat') {
+    const wechatArticle = parseWechatArticleHtml(bodyText, rawFinalUrl);
+    if (wechatArticle) {
+      return wechatArticle;
+    }
   }
 
   const article = htmlToArticle(bodyText, rawFinalUrl);

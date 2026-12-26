@@ -153,13 +153,19 @@ export function App() {
 
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
+    const docParam = sp.get('doc')?.trim();
     const shared = [sp.get('share_title'), sp.get('share_text'), sp.get('share_url')]
       .filter(Boolean)
       .join(' ')
       .trim();
+    if (docParam) {
+      setSelectedDocId(docParam);
+    }
     if (shared) {
       setInitialShareText(shared);
       setCaptureOpen(true);
+    }
+    if (docParam || shared) {
       window.history.replaceState({}, '', '/');
     }
   }, []);
@@ -917,7 +923,7 @@ export function App() {
           <main className={`${selectedDocId ? 'flex' : 'hidden lg:flex'} flex-1 min-w-0 flex-col`}>
             <DocumentReader
               docId={selectedDocId}
-              syncVersion={docSyncVersion}
+              syncVersion={docSyncVersion + authVersion}
               onBackMobile={() => setSelectedDocId(null)}
               onChanged={() => {
                 void refreshDocuments();

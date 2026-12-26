@@ -60,7 +60,10 @@ export interface StatsResponse {
 }
 
 export const api = {
-  health: () => req<{ ok: boolean; version: string; auth_required: boolean; vault_dir?: string }>('/api/health'),
+  health: () =>
+    req<{ ok: boolean; version: string; auth_required: boolean; wecom_enabled?: boolean; vault_dir?: string }>(
+      '/api/health'
+    ),
   createSession: (token: string) =>
     req<{ ok: boolean; auth_required: boolean }>('/api/auth/session', {
       method: 'POST',

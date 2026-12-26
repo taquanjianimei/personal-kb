@@ -13,7 +13,7 @@ import {
   type ModelTaskRole,
   type ProviderType,
 } from '@kb/shared';
-import { CONFIG, ensureRuntimeDirs, PATHS } from './config';
+import { CONFIG, ensureRuntimeDirs, isWecomConfigured, PATHS } from './config';
 import {
   addTagAlias,
   db,
@@ -57,8 +57,10 @@ import {
   readVaultDocument,
   writeVaultDocument,
 } from './vault';
+import { handleWecomCallback, handleWecomVerify, initWecomEventListener } from './wecom';
 
 ensureRuntimeDirs();
+initWecomEventListener();
 
 export const app = new Hono();
 
@@ -245,7 +247,13 @@ app.delete('/api/auth/session', (c) => {
 // Bearer token or HttpOnly session cookie protection for API & MCP when KB_API_TOKEN is set
 app.use('/api/*', async (c, next) => {
   if (!CONFIG.KB_API_TOKEN) return next();
-  if (c.req.path === '/api/health' || c.req.path === '/api/auth/session') return next();
+  if (
+    c.req.path === '/api/health' ||
+    c.req.path === '/api/auth/session' ||
+    c.req.path === '/api/channels/wecom/callback'
+  ) {
+    return next();
+  }
   const bearer = extractBearerToken(c);
   if (bearer) {
     if (!safeEqualToken(bearer)) {
@@ -278,6 +286,7 @@ app.get('/api/health', (c) => {
     ok: true,
     version: '0.1.0',
     auth_required: Boolean(CONFIG.KB_API_TOKEN),
+    wecom_enabled: isWecomConfigured(),
   };
   return c.json(CONFIG.KB_API_TOKEN ? base : { ...base, vault_dir: PATHS.VAULT_DIR });
 });
@@ -782,6 +791,11 @@ app.get('/api/assets/:docId/:filename', (c) => {
   }
   return new Response(bytes, { headers });
 });
+
+// --- WeCom Personal Sharing Callback ---
+
+app.get('/api/channels/wecom/callback', (c) => handleWecomVerify(c));
+app.post('/api/channels/wecom/callback', (c) => handleWecomCallback(c));
 
 // --- Built-in MCP Server ---
 

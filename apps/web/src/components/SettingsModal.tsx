@@ -125,16 +125,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const [aliasTarget, setAliasTarget] = useState('');
 
   const [apiToken, setApiToken] = useState('');
+  const [wecomEnabled, setWecomEnabled] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [provRes, tagsRes] = await Promise.all([api.getProviders(), api.listTags()]);
+      const [provRes, tagsRes, healthRes] = await Promise.all([
+        api.getProviders(),
+        api.listTags(),
+        api.health().catch(() => null),
+      ]);
       setProviders(provRes.providers);
       setRoutes(provRes.routes);
       setTags(tagsRes.items);
+      if (healthRes && typeof healthRes.wecom_enabled === 'boolean') {
+        setWecomEnabled(healthRes.wecom_enabled);
+      }
     } catch (err: any) {
       setError(err?.message || '加载设置失败');
     } finally {
@@ -908,6 +916,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                         <span>{copiedKey === 'ingest' ? '已复制' : '复制'}</span>
                       </Button>
                     </div>
+                  </div>
+
+                  <div className="rounded-xl border border-border bg-background p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-[13px] font-medium text-foreground">
+                        企业微信转发入库（微工作台）
+                      </h4>
+                      <Badge variant={wecomEnabled ? 'default' : 'warning'}>
+                        {wecomEnabled ? '已启用' : '未配置'}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      个人微信关注微工作台后，直接转发公众号卡片、分享文案、文字、图片或 PDF/DOCX 文件即可自动入库并推送摘要回执。
+                    </p>
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-card border border-border px-3 py-2 kb-mono text-xs">
+                      <span className="truncate text-text-secondary">{`${origin}/api/channels/wecom/callback`}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="text-accent-foreground shrink-0"
+                        onClick={() =>
+                          void copyText('wecom', `${origin}/api/channels/wecom/callback`)
+                        }
+                      >
+                        {copiedKey === 'wecom' ? (
+                          <Check strokeWidth={1.5} />
+                        ) : (
+                          <Copy strokeWidth={1.5} />
+                        )}
+                        <span>{copiedKey === 'wecom' ? '已复制' : '复制'}</span>
+                      </Button>
+                    </div>
+                    <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4 leading-relaxed">
+                      <li>
+                        在服务端 <code className="kb-mono">.env</code> 配置{' '}
+                        <code className="kb-mono">WECOM_CORP_ID</code>、
+                        <code className="kb-mono">WECOM_AGENT_ID</code>、
+                        <code className="kb-mono">WECOM_SECRET</code>、
+                        <code className="kb-mono">WECOM_TOKEN</code>、
+                        <code className="kb-mono">WECOM_ENCODING_AES_KEY</code> 及可选{' '}
+                        <code className="kb-mono">KB_PUBLIC_URL</code>、
+                        <code className="kb-mono">WECOM_ALLOWED_USERS</code>。
+                      </li>
+                      <li>在企业微信自建应用后台将 VPS 公网 IP 加入「企业可信 IP」。</li>
+                      <li>
+                        切勿勾选「在微工作台中始终进入主页」，否则转发的卡片、图片和文件会被降级拦截。
+                      </li>
+                    </ul>
                   </div>
 
                   <div className="rounded-xl border border-border bg-background p-4 space-y-2.5">

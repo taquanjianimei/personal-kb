@@ -108,6 +108,17 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_documents_platform ON documents(platform);
   CREATE INDEX IF NOT EXISTS idx_documents_created ON documents(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS wecom_messages (
+    msg_id TEXT PRIMARY KEY,
+    from_user TEXT NOT NULL,
+    msg_type TEXT NOT NULL,
+    job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+    reply_sent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_wecom_messages_job ON wecom_messages(job_id);
 `);
 
 const DEFAULT_ROLES: ModelTaskRole[] = [
@@ -913,4 +924,45 @@ export function getStats() {
     categories: categoryRows,
     platforms: platformRows,
   };
+}
+
+// --- WeCom Message Dedup & Reply Mapping ---
+
+export function recordWecomMessageIfNew(msgId: string, fromUser: string, msgType: string): boolean {
+  const now = new Date().toISOString();
+  const res = db
+    .prepare(
+      `INSERT OR IGNORE INTO wecom_messages (msg_id, from_user, msg_type, job_id, reply_sent, created_at)
+       VALUES (?, ?, ?, NULL, 0, ?)`
+    )
+    .run(msgId, fromUser, msgType, now);
+  return res.changes > 0;
+}
+
+export function bindWecomMessageJob(msgId: string, jobId: string): void {
+  db.prepare('UPDATE wecom_messages SET job_id = ? WHERE msg_id = ?').run(jobId, msgId);
+}
+
+export function claimWecomMessageForReply(
+  jobId: string
+): { msg_id: string; from_user: string; msg_type: string } | null {
+  const tx = db.transaction(() => {
+    const row = db
+      .query<{ msg_id: string; from_user: string; msg_type: string }, [string]>(
+        `SELECT msg_id, from_user, msg_type FROM wecom_messages
+         WHERE job_id = ? AND reply_sent = 0
+         LIMIT 1`
+      )
+      .get(jobId);
+    if (!row) return null;
+    const upd = db
+      .prepare('UPDATE wecom_messages SET reply_sent = 1 WHERE msg_id = ? AND reply_sent = 0')
+      .run(row.msg_id);
+    return upd.changes > 0 ? row : null;
+  });
+  return tx();
+}
+
+export function markWecomMessageReplied(msgId: string): void {
+  db.prepare('UPDATE wecom_messages SET reply_sent = 1 WHERE msg_id = ?').run(msgId);
 }

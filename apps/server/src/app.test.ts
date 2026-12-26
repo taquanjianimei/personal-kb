@@ -11,10 +11,18 @@ process.env.KB_ROOT = tempRoot;
 const { app } = await import('./index');
 const { CONFIG, PATHS } = await import('./config');
 const { db } = await import('./db');
-const { assertSafePublicUrl, isPrivateOrReservedIp, parseDouyinHtml, parseXiaohongshuHtml } = await import('./fetcher');
+const { assertSafePublicUrl, isPrivateOrReservedIp, parseDouyinHtml, parseWechatArticleHtml, parseXiaohongshuHtml } = await import('./fetcher');
 const { parseVaultMarkdown, resolveVaultFile } = await import('./vault');
 const { parseJsonLoose, resolveModelForRole } = await import('./providers');
 const { recoverInterruptedJobs, reindexVaultFromDisk } = await import('./pipeline');
+const {
+  buildReadyReplyCardDescription,
+  computeWecomSignature,
+  decryptWecomMessage,
+  encryptWecomMessage,
+  extractInlineHashTags,
+  resetWecomTokenCache,
+} = await import('./wecom');
 
 afterAll(() => {
   try {
@@ -663,5 +671,270 @@ describe('Online Deployment Auth & Security Hardening', () => {
     expect(dyMeta!.title).toBe('OG 标题');
     expect(dyMeta!.markdown).toContain('OG 视频文案');
     expect(dyMeta!.extracted_images).toEqual(['https://p3-sign.douyinpic.com/og.jpg']);
+  });
+});
+
+describe('WeCom Personal Sharing & WeChat Article Parser', () => {
+  const originalFetch = globalThis.fetch;
+  const origCfg = {
+    KB_API_TOKEN: CONFIG.KB_API_TOKEN,
+    KB_PUBLIC_URL: CONFIG.KB_PUBLIC_URL,
+    WECOM_CORP_ID: CONFIG.WECOM_CORP_ID,
+    WECOM_AGENT_ID: CONFIG.WECOM_AGENT_ID,
+    WECOM_SECRET: CONFIG.WECOM_SECRET,
+    WECOM_TOKEN: CONFIG.WECOM_TOKEN,
+    WECOM_ENCODING_AES_KEY: CONFIG.WECOM_ENCODING_AES_KEY,
+    WECOM_ALLOWED_USERS: [...CONFIG.WECOM_ALLOWED_USERS],
+    WECOM_API_BASE_URL: CONFIG.WECOM_API_BASE_URL,
+  };
+
+  // 43-char Base64 encoding of 32 bytes (0x01..0x20)
+  const TEST_CORP_ID = 'ww_test_corp_001';
+  const TEST_AGENT_ID = 1000042;
+  const TEST_SECRET = 'test_wecom_secret_xyz';
+  const TEST_TOKEN = 'test_callback_token_abc';
+  const TEST_AES_KEY = Buffer.alloc(32, 7).toString('base64').replace(/=+$/, '');
+  const TEST_API_BASE = 'https://mock-wecom.local';
+
+  function enableTestWecomConfig() {
+    CONFIG.KB_API_TOKEN = 'kb-auth-token-wecom-test';
+    CONFIG.KB_PUBLIC_URL = 'https://kb.example.com';
+    CONFIG.WECOM_CORP_ID = TEST_CORP_ID;
+    CONFIG.WECOM_AGENT_ID = TEST_AGENT_ID;
+    CONFIG.WECOM_SECRET = TEST_SECRET;
+    CONFIG.WECOM_TOKEN = TEST_TOKEN;
+    CONFIG.WECOM_ENCODING_AES_KEY = TEST_AES_KEY;
+    CONFIG.WECOM_ALLOWED_USERS = ['owner_user'];
+    CONFIG.WECOM_API_BASE_URL = TEST_API_BASE;
+    resetWecomTokenCache();
+  }
+
+  function buildSignedWecomPost(plainXml: string, opts?: { corpId?: string; badSig?: boolean }) {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const nonce = 'nonce12345';
+    const encrypted = encryptWecomMessage(plainXml, TEST_AES_KEY, opts?.corpId ?? TEST_CORP_ID);
+    const sig = opts?.badSig
+      ? '0000000000000000000000000000000000000000'
+      : computeWecomSignature(TEST_TOKEN, timestamp, nonce, encrypted);
+    const xml = `<xml><ToUserName><![CDATA[${TEST_CORP_ID}]]></ToUserName><AgentID>${TEST_AGENT_ID}</AgentID><Encrypt><![CDATA[${encrypted}]]></Encrypt></xml>`;
+    const qs = `msg_signature=${encodeURIComponent(sig)}&timestamp=${encodeURIComponent(timestamp)}&nonce=${encodeURIComponent(nonce)}`;
+    return { url: `/api/channels/wecom/callback?${qs}`, body: xml };
+  }
+
+  async function waitUntil(predicate: () => boolean, timeoutMs = 4000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await Bun.sleep(40);
+    }
+    throw new Error('Condition timed out');
+  }
+
+  afterAll(() => {
+    globalThis.fetch = originalFetch;
+    CONFIG.KB_API_TOKEN = origCfg.KB_API_TOKEN;
+    CONFIG.KB_PUBLIC_URL = origCfg.KB_PUBLIC_URL;
+    CONFIG.WECOM_CORP_ID = origCfg.WECOM_CORP_ID;
+    CONFIG.WECOM_AGENT_ID = origCfg.WECOM_AGENT_ID;
+    CONFIG.WECOM_SECRET = origCfg.WECOM_SECRET;
+    CONFIG.WECOM_TOKEN = origCfg.WECOM_TOKEN;
+    CONFIG.WECOM_ENCODING_AES_KEY = origCfg.WECOM_ENCODING_AES_KEY;
+    CONFIG.WECOM_ALLOWED_USERS = origCfg.WECOM_ALLOWED_USERS;
+    CONFIG.WECOM_API_BASE_URL = origCfg.WECOM_API_BASE_URL;
+    resetWecomTokenCache();
+  });
+
+  test('encrypts/decrypts WXBizMsgCrypt across 32-byte PKCS#7 boundaries and rejects bad CorpID', () => {
+    for (const len of [0, 15, 16, 31, 32, 33]) {
+      const sample = 'a'.repeat(len);
+      const encrypted = encryptWecomMessage(sample, TEST_AES_KEY, TEST_CORP_ID);
+      expect(decryptWecomMessage(encrypted, TEST_AES_KEY, TEST_CORP_ID)).toBe(sample);
+    }
+    const encrypted = encryptWecomMessage('secret-msg', TEST_AES_KEY, 'wrong_corp');
+    expect(() => decryptWecomMessage(encrypted, TEST_AES_KEY, TEST_CORP_ID)).toThrow();
+    expect(
+      extractInlineHashTags('收藏一篇好文 #RAG #架构设计 https://example.com/a#section-1 #RAG')
+    ).toEqual(['RAG', '架构设计']);
+  });
+
+  test('returns 404 when unconfigured and handles GET verify bypassing KB_API_TOKEN', async () => {
+    CONFIG.WECOM_CORP_ID = '';
+    expect((await app.request('/api/channels/wecom/callback')).status).toBe(404);
+    expect(((await (await app.request('/api/health')).json()) as any).wecom_enabled).toBe(false);
+
+    enableTestWecomConfig();
+    expect(((await (await app.request('/api/health')).json()) as any).wecom_enabled).toBe(true);
+
+    const timestamp = '1700000000';
+    const nonce = 'verify_nonce';
+    const echoPlain = 'echo_ok_12345';
+    const echoEnc = encryptWecomMessage(echoPlain, TEST_AES_KEY, TEST_CORP_ID);
+    const sig = computeWecomSignature(TEST_TOKEN, timestamp, nonce, echoEnc);
+
+    const okRes = await app.request(
+      `/api/channels/wecom/callback?msg_signature=${encodeURIComponent(sig)}&timestamp=${timestamp}&nonce=${nonce}&echostr=${encodeURIComponent(echoEnc)}`
+    );
+    expect(okRes.status).toBe(200);
+    expect(await okRes.text()).toBe(echoPlain);
+
+    const badSigRes = await app.request(
+      `/api/channels/wecom/callback?msg_signature=deadbeef&timestamp=${timestamp}&nonce=${nonce}&echostr=${encodeURIComponent(echoEnc)}`
+    );
+    expect(badSigRes.status).toBe(403);
+  });
+
+  test('handles POST callbacks end-to-end: textcard reply, MsgId dedup, allowlist, event, file media download, and SSRF failure reply', async () => {
+    enableTestWecomConfig();
+    const sentMessages: any[] = [];
+    let getTokenCalls = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(`${TEST_API_BASE}/cgi-bin/gettoken`)) {
+        getTokenCalls += 1;
+        return new Response(
+          JSON.stringify({ errcode: 0, errmsg: 'ok', access_token: 'mock_access_token_1', expires_in: 7200 }),
+          { headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith(`${TEST_API_BASE}/cgi-bin/message/send`)) {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        sentMessages.push(body);
+        return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok' }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.startsWith(`${TEST_API_BASE}/cgi-bin/media/get`)) {
+        return new Response('# 微信转发文档\n\n这是通过企业微信临时素材接口下载的中文文档正文。', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': "attachment; filename*=UTF-8''%E5%BE%AE%E4%BF%A1%E8%B5%84%E6%96%99.md",
+          },
+        });
+      }
+      return originalFetch(input as any, init);
+    }) as typeof fetch;
+
+    try {
+      // 1. Bad signature & mismatched CorpID rejected
+      const badSigReq = buildSignedWecomPost(
+        `<xml><FromUserName><![CDATA[owner_user]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[hi]]></Content><MsgId>m_badsig</MsgId></xml>`,
+        { badSig: true }
+      );
+      expect((await app.request(badSigReq.url, { method: 'POST', body: badSigReq.body })).status).toBe(403);
+
+      const badCorpReq = buildSignedWecomPost(
+        `<xml><FromUserName><![CDATA[owner_user]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[hi]]></Content><MsgId>m_badcorp</MsgId></xml>`,
+        { corpId: 'other_corp' }
+      );
+      expect((await app.request(badCorpReq.url, { method: 'POST', body: badCorpReq.body })).status).toBe(403);
+
+      // 2. Event ignored silently
+      const eventReq = buildSignedWecomPost(
+        `<xml><FromUserName><![CDATA[owner_user]]></FromUserName><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[enter_agent]]></Event></xml>`
+      );
+      expect((await app.request(eventReq.url, { method: 'POST', body: eventReq.body })).status).toBe(200);
+
+      // 3. Unauthorized user ignored silently
+      const strangerReq = buildSignedWecomPost(
+        `<xml><FromUserName><![CDATA[stranger]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[偷偷塞数据]]></Content><MsgId>m_stranger</MsgId></xml>`
+      );
+      expect((await app.request(strangerReq.url, { method: 'POST', body: strangerReq.body })).status).toBe(200);
+
+      // 4. Allowed text message with inline tags triggers READY textcard reply
+      const textXml = `<xml><FromUserName><![CDATA[owner_user]]></FromUserName><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[企微测试笔记 #RAG #架构设计 结合向量与全文检索提升召回率。]]></Content><MsgId>m_text_1</MsgId></xml>`;
+      const textReq1 = buildSignedWecomPost(textXml);
+      expect((await app.request(textReq1.url, { method: 'POST', body: textReq1.body })).status).toBe(200);
+
+      // Duplicate MsgId must not enqueue or reply twice
+      const textReq2 = buildSignedWecomPost(textXml);
+      expect((await app.request(textReq2.url, { method: 'POST', body: textReq2.body })).status).toBe(200);
+
+      await waitUntil(() => sentMessages.some((m) => m.msgtype === 'textcard' && String(m.textcard?.title).includes('企微测试笔记')));
+      const textCardReplies = sentMessages.filter((m) => m.msgtype === 'textcard');
+      expect(textCardReplies.length).toBe(1);
+      expect(textCardReplies[0].touser).toBe('owner_user');
+      expect(textCardReplies[0].textcard.url).toContain('https://kb.example.com/?doc=doc_');
+      expect(textCardReplies[0].textcard.description).toContain('#RAG');
+
+      // 5. File message downloads via media/get with RFC 5987 Chinese filename and replies textcard
+      const fileReq = buildSignedWecomPost(
+        `<xml><FromUserName><![CDATA[owner_user]]></FromUserName><MsgType><![CDATA[file]]></MsgType><MediaId><![CDATA[media_md_01]]></MediaId><MsgId>m_file_1</MsgId></xml>`
+      );
+      expect((await app.request(fileReq.url, { method: 'POST', body: fileReq.body })).status).toBe(200);
+      await waitUntil(() => sentMessages.some((m) => m.msgtype === 'textcard' && String(m.textcard?.title).includes('微信转发文档')));
+
+      // 6. Link pointing to private SSRF target fails pipeline and sends failure text reply
+      const ssrfReq = buildSignedWecomPost(
+        `<xml><FromUserName><![CDATA[owner_user]]></FromUserName><MsgType><![CDATA[link]]></MsgType><Title><![CDATA[内网链接]]></Title><Url><![CDATA[http://127.0.0.1/secret]]></Url><MsgId>m_link_ssrf</MsgId></xml>`
+      );
+      expect((await app.request(ssrfReq.url, { method: 'POST', body: ssrfReq.body })).status).toBe(200);
+      await waitUntil(() => sentMessages.some((m) => m.msgtype === 'text' && String(m.text?.content).includes('入库失败')));
+
+      // Ensure access_token was cached across outbound requests
+      expect(getTokenCalls).toBe(1);
+      // Confirm stranger message never created a job
+      const jobsList = db.query<{ input_preview: string }, []>('SELECT input_preview FROM jobs').all();
+      expect(jobsList.some((j) => j.input_preview.includes('偷偷塞数据'))).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('parses WeChat official account HTML accurately and rejects captcha verification pages', () => {
+    const html = `<html><head><title>微信文章</title></head><body>
+      <h1 id="activity-name">Bun + SQLite 构建本地知识库实践</h1>
+      <a id="js_name">架构随笔</a>
+      <script>var ct = "1700000000";</script>
+      <div id="js_content">
+        <p>这是一篇超过四十个字符的微信公众号测试文章正文，用来验证专用解析器能否准确提取标题、作者、发布时间、正文与懒加载图片。</p>
+        <img data-src="http://mmbiz.qpic.cn/mmbiz_png/demo123/640?wx_fmt=png" alt="示意图" />
+      </div>
+    </body></html>`;
+    const parsed = parseWechatArticleHtml(html, 'https://mp.weixin.qq.com/s/abcdef123?chksm=xyz');
+    expect(parsed).not.toBeNull();
+    expect(parsed!.platform).toBe('wechat');
+    expect(parsed!.title).toBe('Bun + SQLite 构建本地知识库实践');
+    expect(parsed!.author).toBe('架构随笔');
+    expect(parsed!.published_at).toBe(new Date(1700000000 * 1000).toISOString());
+    expect(parsed!.markdown).toContain('微信公众号测试文章正文');
+    expect(parsed!.extracted_images).toEqual(['https://mmbiz.qpic.cn/mmbiz_png/demo123/640?wx_fmt=png']);
+    expect(parsed!.canonical_url).not.toContain('chksm');
+
+    const captchaHtml = `<html><head><title>验证</title></head><body><div>环境异常，当前环境异常，完成验证后即可继续访问。</div><button>去验证</button></body></html>`;
+    expect(() => parseWechatArticleHtml(captchaHtml, 'https://mp.weixin.qq.com/s/blocked')).toThrow(/环境验证/);
+  });
+
+  test('keeps textcard HTML description within 500 UTF-8 bytes with balanced divs and intact entities', () => {
+    const desc = buildReadyReplyCardDescription({
+      id: 'doc_card_budget',
+      title: '超长卡片边界测试',
+      source_type: 'web',
+      platform: 'wechat',
+      canonical_url: 'https://mp.weixin.qq.com/s/demo',
+      content_hash: null,
+      file_path: 'docs/2026/12/doc_card_budget.md',
+      status: 'inbox',
+      category: '后端架构与分布式系统设计超长分类名称',
+      summary: '包含特殊字符 <script>&"quote"</script> 的超长中文摘要。'.repeat(20),
+      key_points: [
+        '第一条包含 A&B <C> "D" 的超长要点描述，用于校验字节预算与实体完整性。'.repeat(6),
+        '第二条包含 E&F <G> 的超长要点描述，确保不会截断 HTML 标签。'.repeat(6),
+      ],
+      author: '测试作者',
+      published_at: null,
+      summary_model: null,
+      tags: ['超长标签一二三四五六', '分布式事务', '向量检索', '企业微信'],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    expect(Buffer.byteLength(desc, 'utf8')).toBeLessThanOrEqual(500);
+    const openCount = (desc.match(/<div\b/g) ?? []).length;
+    const closeCount = (desc.match(/<\/div>/g) ?? []).length;
+    expect(openCount).toBeGreaterThan(0);
+    expect(openCount).toBe(closeCount);
+    expect(desc).not.toMatch(/&(?:[a-z]+|#\d*)?$/i);
+    expect(desc).not.toMatch(/&[a-z#0-9]*\.\.\./i);
   });
 });
