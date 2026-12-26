@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { ModelCombobox } from './ModelCombobox';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -481,22 +482,13 @@ export const DocumentReader: React.FC<DocumentReaderProps> = ({
                   </SelectContent>
                 </Select>
                 {reprocessProviderId && (
-                  <>
-                    <Input
-                      list="reprocess-models-list"
-                      value={reprocessModel}
-                      onChange={(e) => setReprocessModel(e.target.value)}
-                      placeholder="模型 ID"
-                      className="h-8 text-xs kb-mono bg-background"
-                    />
-                    <datalist id="reprocess-models-list">
-                      {(providers.find((p) => p.id === reprocessProviderId)?.models_cache ?? []).map(
-                        (m) => (
-                          <option key={m} value={m} />
-                        )
-                      )}
-                    </datalist>
-                  </>
+                  <ModelCombobox
+                    value={reprocessModel}
+                    onChange={setReprocessModel}
+                    models={providers.find((p) => p.id === reprocessProviderId)?.models_cache ?? []}
+                    placeholder="选择或输入模型 ID"
+                    inputClassName="h-8 text-xs bg-background"
+                  />
                 )}
                 <div className="flex justify-end gap-2 pt-1">
                   <Button

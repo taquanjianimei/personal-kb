@@ -8,7 +8,6 @@ import type {
 } from '@kb/shared';
 import {
   Check,
-  ChevronDown,
   Copy,
   Cpu,
   Database,
@@ -24,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { ModelCombobox } from './ModelCombobox';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,7 +45,6 @@ import {
   DialogTitle,
 } from './ui/dialog';
 import { Input } from './ui/input';
-import { Popover, PopoverAnchor, PopoverContent } from './ui/popover';
 import {
   Select,
   SelectContent,
@@ -119,7 +118,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
   const [pModelsList, setPModelsList] = useState<string[]>([]);
   const [fetchingFormModels, setFetchingFormModels] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelSearch, setModelSearch] = useState('');
 
   const [mergeSource, setMergeSource] = useState('');
   const [mergeTarget, setMergeTarget] = useState('');
@@ -167,7 +165,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     setPDefaultModel('');
     setPModelsList([]);
     setModelPickerOpen(false);
-    setModelSearch('');
   };
 
   const handleStartEditProvider = (p: ProviderPublicConfig) => {
@@ -179,7 +176,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
     setPDefaultModel(p.default_model || '');
     setPModelsList(p.models_cache ?? []);
     setModelPickerOpen(false);
-    setModelSearch('');
     setError(null);
   };
 
@@ -195,7 +191,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
       });
       const ids = res.models.map((m) => m.id);
       setPModelsList(ids);
-      setModelSearch('');
       if (!pDefaultModel.trim() && ids.length > 0) {
         setPDefaultModel(ids[0]!);
       }
@@ -584,7 +579,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                             setPBaseUrl(defaultBaseUrl(next));
                             setPModelsList([]);
                             setModelPickerOpen(false);
-                            setModelSearch('');
                           }}
                         >
                           <SelectTrigger className="w-full">
@@ -634,85 +628,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                           )}
                         </div>
                         <div className="flex items-center gap-2">
-                          <Popover
-                            open={modelPickerOpen && pModelsList.length > 0}
+                          <ModelCombobox
+                            className="flex-1"
+                            value={pDefaultModel}
+                            onChange={setPDefaultModel}
+                            models={pModelsList}
+                            open={modelPickerOpen}
                             onOpenChange={setModelPickerOpen}
-                          >
-                            <PopoverAnchor asChild>
-                              <div className="relative flex-1 min-w-0">
-                                <Input
-                                  value={pDefaultModel}
-                                  onChange={(e) => setPDefaultModel(e.target.value)}
-                                  placeholder={
-                                    pModelsList.length > 0
-                                      ? '选择或输入模型 ID'
-                                      : 'deepseek-chat / gpt-4o-mini / gemini-2.5-flash'
-                                  }
-                                  className={`kb-mono ${pModelsList.length > 0 ? 'pr-9' : ''}`}
-                                />
-                                {pModelsList.length > 0 && (
-                                  <button
-                                    type="button"
-                                    aria-label="展开模型列表"
-                                    onClick={() => setModelPickerOpen((prev) => !prev)}
-                                    className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-                                  >
-                                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.5} />
-                                  </button>
-                                )}
-                              </div>
-                            </PopoverAnchor>
-                            <PopoverContent
-                              align="start"
-                              sideOffset={6}
-                              className="w-[var(--radix-popover-trigger-width)] p-1.5 space-y-1.5"
-                            >
-                              <Input
-                                value={modelSearch}
-                                onChange={(e) => setModelSearch(e.target.value)}
-                                placeholder="搜索模型 ID..."
-                                className="h-8 text-xs kb-mono"
-                                autoFocus
-                              />
-                              <div className="max-h-56 overflow-y-auto space-y-0.5">
-                                {(() => {
-                                  const kw = modelSearch.trim().toLowerCase();
-                                  const filtered = kw
-                                    ? pModelsList.filter((m) => m.toLowerCase().includes(kw))
-                                    : pModelsList;
-                                  if (filtered.length === 0) {
-                                    return (
-                                      <div className="py-4 text-center text-xs text-muted-foreground">
-                                        未匹配到模型
-                                      </div>
-                                    );
-                                  }
-                                  return filtered.map((m) => {
-                                    const selected = pDefaultModel === m;
-                                    return (
-                                      <button
-                                        key={m}
-                                        type="button"
-                                        onClick={() => {
-                                          setPDefaultModel(m);
-                                          setModelPickerOpen(false);
-                                          setModelSearch('');
-                                        }}
-                                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs kb-mono transition-colors ${
-                                          selected
-                                            ? 'bg-accent text-accent-foreground font-medium'
-                                            : 'text-foreground hover:bg-secondary'
-                                        }`}
-                                      >
-                                        <span className="truncate">{m}</span>
-                                        {selected && <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />}
-                                      </button>
-                                    );
-                                  });
-                                })()}
-                              </div>
-                            </PopoverContent>
-                          </Popover>
+                            placeholder={
+                              pModelsList.length > 0
+                                ? '选择或输入模型 ID'
+                                : 'deepseek-chat / gpt-4o-mini / gemini-2.5-flash'
+                            }
+                          />
                           <Button
                             type="button"
                             variant="outline"
@@ -745,7 +673,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                       const selectedProv = providers.find((p) => p.id === route.provider_id);
                       const modelOptions = selectedProv?.models_cache ?? [];
                       const isReserved = route.role === 'embedding_model';
-                      const datalistId = `route-models-${route.role}`;
                       return (
                         <div
                           key={route.role}
@@ -799,31 +726,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onU
                               </SelectContent>
                             </Select>
 
-                            <div>
-                              <Input
-                                disabled={isReserved || !route.provider_id}
-                                list={modelOptions.length > 0 ? datalistId : undefined}
-                                value={route.model || ''}
-                                onChange={(e) =>
-                                  setRoutes((prev) =>
-                                    prev.map((r) =>
-                                      r.role === route.role
-                                        ? { ...r, model: e.target.value || null }
-                                        : r
-                                    )
+                            <ModelCombobox
+                              disabled={isReserved || !route.provider_id}
+                              models={modelOptions}
+                              value={route.model || ''}
+                              onChange={(val) =>
+                                setRoutes((prev) =>
+                                  prev.map((r) =>
+                                    r.role === route.role ? { ...r, model: val || null } : r
                                   )
-                                }
-                                placeholder={modelOptions.length > 0 ? '搜索或选择模型 ID' : '模型 ID'}
-                                className="text-xs kb-mono"
-                              />
-                              {modelOptions.length > 0 && (
-                                <datalist id={datalistId}>
-                                  {modelOptions.map((m) => (
-                                    <option key={m} value={m} />
-                                  ))}
-                                </datalist>
-                              )}
-                            </div>
+                                )
+                              }
+                              placeholder={
+                                modelOptions.length > 0
+                                  ? '选择或输入模型 ID'
+                                  : route.provider_id
+                                    ? '输入模型 ID（可在渠道页拉取）'
+                                    : '模型 ID'
+                              }
+                              inputClassName="text-xs"
+                            />
                           </div>
                         </div>
                       );
