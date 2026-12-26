@@ -14,3 +14,5 @@ deploy/frp/Caddyfile.relay
 *.sqlite-shm
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
