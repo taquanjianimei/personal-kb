@@ -12,6 +12,12 @@ export const CONFIG = {
     1024 * 1024,
     Number(process.env.KB_MAX_UPLOAD_BYTES ?? String(50 * 1024 * 1024)) || 50 * 1024 * 1024
   ),
+  MEDIA_PARSER_URL: (process.env.MEDIA_PARSER_URL ?? '').trim().replace(/\/+$/, ''),
+  MEDIA_PARSER_TIMEOUT_MS: Math.max(
+    10_000,
+    Number(process.env.MEDIA_PARSER_TIMEOUT_MS ?? '180000') || 180_000
+  ),
+  MEDIA_PARSER_TOKEN: (process.env.MEDIA_PARSER_TOKEN ?? '').trim(),
   WEB_DIST_DIR: resolve(import.meta.dir, '..', '..', 'web', 'dist'),
 };
 

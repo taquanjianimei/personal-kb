@@ -13,6 +13,9 @@ services:
       # 线上必须设置强随机 Token，防止知识库与 LLM API Key 裸奔
       KB_API_TOKEN: ${KB_API_TOKEN:?请先在 .env 中设置 KB_API_TOKEN}
       KB_MAX_UPLOAD_BYTES: ${KB_MAX_UPLOAD_BYTES:-52428800}
+      MEDIA_PARSER_URL: ${MEDIA_PARSER_URL:-}
+      MEDIA_PARSER_TIMEOUT_MS: ${MEDIA_PARSER_TIMEOUT_MS:-180000}
+      MEDIA_PARSER_TOKEN: ${MEDIA_PARSER_TOKEN:-}
     volumes:
       # 注意：Linux 宿主机首次启动前建议执行 `mkdir -p ./runtime-data && chown -R 1000:1000 ./runtime-data`
       # 以确保容器内非 root 用户 (bun, UID 1000) 拥有写入权限
@@ -62,6 +65,66 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  media-parser:
+    build:
+      context: ./services/media-parser
+      dockerfile: Dockerfile
+      args:
+        INSTALL_LOCAL_ASR: ${INSTALL_LOCAL_ASR:-false}
+    container_name: personal-kb-media-parser
+    profiles: ["media"]
+    restart: unless-stopped
+    environment:
+      MEDIA_PARSER_TOKEN: ${MEDIA_PARSER_TOKEN:-}
+      MEDIA_PARSER_CONCURRENCY: ${MEDIA_PARSER_CONCURRENCY:-1}
+      MAX_AUDIO_DURATION_SEC: ${MAX_AUDIO_DURATION_SEC:-3600}
+      PREFERRED_SUB_LANGS: ${PREFERRED_SUB_LANGS:-zh-Hans,zh-CN,zh-Hant,zh,en,ja}
+      # 无 GPU 场景：可选 "none" | "faster-whisper"（本地 CPU INT8）| "openai"（远程兼容接口）
+      ASR_ENGINE: ${ASR_ENGINE:-none}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-0}
+      OPENAI_ASR_BASE_URL: ${OPENAI_ASR_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_ASR_API_KEY: ${OPENAI_ASR_API_KEY:-}
+      OPENAI_ASR_MODEL: ${OPENAI_ASR_MODEL:-whisper-1}
+      # 可选：抖音 / 小红书解析 sidecar 地址
+      DOUYIN_API_URL: ${DOUYIN_API_URL:-}
+      XHS_API_URL: ${XHS_API_URL:-}
+      XHS_API_TOKEN: ${XHS_API_TOKEN:-}
+    volumes:
+      - media_models:/root/.cache
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  douyin-api:
+    image: evil0ctal/douyin_tiktok_download_api:V4
+    container_name: personal-kb-douyin-api
+    profiles: ["media-social"]
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  xhs-downloader:
+    image: joeanamier/xhs-downloader:latest
+    container_name: personal-kb-xhs-downloader
+    profiles: ["media-social"]
+    restart: unless-stopped
+    command: ["python", "main.py", "api"]
+    volumes:
+      - xhs_downloader_data:/app/Volume
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   caddy_data:
   caddy_config:
+  media_models:
+  xhs_downloader_data:

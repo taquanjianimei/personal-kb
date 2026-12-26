@@ -4,6 +4,7 @@ import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
 import { detectPlatform, isSafeHttpUrl, normalizeUrl, type Platform } from '@kb/shared';
+import { isMediaParserConfigured, parseVideoWithSidecar } from './mediaParser';
 import { saveDocAsset } from './vault';
 
 const DEFAULT_UA =
@@ -754,6 +755,30 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
   const fetchUrl = await expandShortUrlKeepQuery(rawUrl);
   const platform = detectPlatform(fetchUrl);
 
+  if (platform === 'youtube') {
+    if (!isMediaParserConfigured()) {
+      throw new Error(
+        '尚未启用视频解析服务（MEDIA_PARSER_URL）。请参考 docker-compose.yml 启动 media-parser sidecar 后重试。'
+      );
+    }
+    const videoArticle = await parseVideoWithSidecar(fetchUrl, 'youtube');
+    if (videoArticle) {
+      return videoArticle;
+    }
+  }
+
+  let douyinSidecarError: string | null = null;
+  if (platform === 'douyin' && isMediaParserConfigured()) {
+    try {
+      const videoArticle = await parseVideoWithSidecar(fetchUrl, 'douyin');
+      if (videoArticle) {
+        return videoArticle;
+      }
+    } catch (err) {
+      douyinSidecarError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   if (platform === 'x') {
     const xResult = await tryFetchXFallback(normalizeUrl(fetchUrl));
     if (xResult && xResult.markdown.length > 0) {
@@ -773,14 +798,19 @@ export async function fetchWebContent(rawUrl: string): Promise<FetchedWebArticle
 
   if (!res.ok) {
     void res.body?.cancel();
+    if (platform === 'xiaohongshu' && isMediaParserConfigured()) {
+      const xhsVideo = await parseVideoWithSidecar(fetchUrl, 'xiaohongshu');
+      if (xhsVideo) return xhsVideo;
+    }
     if (platform === 'zhihu' && res.status === 403) {
       throw new Error(
         '知乎返回 403（强制登录墙 / 反爬校验，服务端无登录态无法直接抓取）。请在 Chrome 加载仓库 apps/extension 剪藏插件后在已登录页面一键直传，或切到「文本」标签粘贴正文。'
       );
     }
     if (platform === 'douyin') {
+      const suffix = douyinSidecarError ? `（视频解析服务亦失败：${douyinSidecarError}）` : '';
       throw new Error(
-        `抖音返回状态码 ${res.status}（触发反爬或登录墙，服务端无登录态暂无法抓取）。当前也不支持抖音视频下载与语音转写，建议复制视频文案后切到「文本」标签保存。`
+        `抖音返回状态码 ${res.status}（触发反爬或登录墙，服务端无登录态暂无法抓取）${suffix}。建议配置 media-parser 或复制视频文案后切到「文本」标签保存。`
       );
     }
     if (platform === 'zhihu' || platform === 'xiaohongshu' || platform === 'wechat') {
